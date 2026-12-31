@@ -6,8 +6,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from config import BOT_TOKEN, DEV_IDS
 from database import db
 from utils.backup import setup_logging, generate_backup_file
+from utils.antiflood import AntiFloodMiddleware
 from handlers import start, forms_create, forms_view, moderation, admin_panel
-
 
 async def scheduled_daily_backup(bot: Bot):
     """Автоматически отправляет бэкап базы Разработчикам и Владельцам раз в сутки."""
@@ -29,7 +29,6 @@ async def scheduled_daily_backup(bot: Bot):
     except Exception as e:
         logging.error(f"Ошибка при создании авто-бэкапа: {e}")
 
-
 async def main():
     setup_logging()
     if not BOT_TOKEN:
@@ -39,6 +38,11 @@ async def main():
 
     bot = Bot(token=BOT_TOKEN)
     dp = Dispatcher()
+
+    # Подключаем антифлуд-защиту (не чаще 1 действия в 0.7 сек на человека)
+    antiflood = AntiFloodMiddleware(rate_limit=0.7)
+    dp.message.middleware(antiflood)
+    dp.callback_query.middleware(antiflood)
 
     # Подключаем все модули-обработчики
     dp.include_router(start.router)
@@ -60,6 +64,6 @@ async def main():
         await db.close()
         await bot.session.close()
 
-
 if __name__ == "__main__":
     asyncio.run(main())
+
