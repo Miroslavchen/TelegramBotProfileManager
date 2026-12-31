@@ -1,0 +1,218 @@
+from aiogram import Router, F, Bot
+from aiogram.types import Message, CallbackQuery
+from aiogram.fsm.context import FSMContext
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from database import db
+from states import SearchFormSG, ReportFormSG
+from keyboards import form_actions_kb, back_to_menu_kb, cancel_kb
+from handlers.forms_create import format_form_caption
+
+router = Router()
+
+
+async def send_form_card(message_or_cb, form: dict, user: dict):
+    caption = format_form_caption(form, form["id"])
+    kb = form_actions_kb(form, user)
+    target = (
+        message_or_cb.message
+        if isinstance(message_or_cb, CallbackQuery)
+        else message_or_cb
+    )
+
+    if isinstance(message_or_cb, CallbackQuery):
+        try:
+            await target.delete()
+        except Exception:
+            pass
+
+    if form["media_type"] == "photo":
+        await target.answer_photo(
+            photo=form["media_file_id"],
+            caption=caption,
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
+    else:
+        await target.answer_video(
+            video=form["media_file_id"],
+            caption=caption,
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
+
+
+@router.callback_query(F.data.startswith("list_forms:"))
+async def cb_list_forms(callback: CallbackQuery):
+    mode = callback.data.split(":")[1]
+    user = await db.get_user(callback.from_user.id)
+    role = user.get("role")
+
+    if mode == "my":
+        forms = await db.get_forms(author_id=user["user_id"])
+        title = "📂 <b>Ваши анкеты:</b>"
+    elif mode == "pending":
+        if role not in ("dev", "owner", "editor"):
+            await callback.answer("Нет доступа.", show_alert=True)
+            return
+        forms = await db.get_forms(status="pending")
+        title = "⏳ <b>Анкеты на проверке:</b>"
+        # Сбрасываем счётчик непрочитанных уведомлений у проверяющего
+        await db.clear_notification(callback.from_user.id)
+    else:
+        if role == "admin":
+            await callback.answer("Админам доступны только свои анкеты.", show_alert=True)
+            return
+        forms = await db.get_forms(status="approved")
+        title = "📚 <b>Одобренные анкеты в базе:</b>"
+
+    if not forms:
+        await callback.message.edit_text(
+            f"{title}\n\n<i>Список пока пуст.</i>",
+            reply_markup=back_to_menu_kb(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+        return
+
+    kb = InlineKeyboardBuilder()
+    st_icons = {"pending": "⏳", "approved": "✅", "rejected": "❌"}
+    for f in forms[:30]:
+        icon = st_icons.get(f["status"], "")
+        kb.button(
+            text=f"{icon} Анкета #{f['id']} — {f['name']}",
+            callback_data=f"view_form:{f['id']}",
+        )
+    kb.button(text="🔙 В главное меню", callback_data="main_menu")
+    kb.adjust(1)
+
+    await callback.message.edit_text(
+        f"{title}\nНажмите на анкету, чтобы открыть её:",
+        reply_markup=kb.as_markup(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("view_form:"))
+async def cb_view_form(callback: CallbackQuery):
+    form_id = int(callback.data.split(":")[1])
+    form = await db.get_form(form_id)
+    user = await db.get_user(callback.from_user.id)
+
+    if not form:
+        await callback.answer("Анкета не найдена или удалена.", show_alert=True)
+        return
+
+    if user["role"] == "admin" and form["author_id"] != user["user_id"]:
+        await callback.answer("Вы можете смотреть только свои анкеты.", show_alert=True)
+        return
+
+    await send_form_card(callback, form, user)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "search_form")
+async def cb_search_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(SearchFormSG.query)
+    await callback.message.edit_text(
+        "🔍 <b>Поиск анкеты</b>\n\n"
+        "Введите <b>номер анкеты</b> (например: <code>15</code> или <code>#15</code>) "
+        "либо <b>тег</b> (например: <code>#москва</code>):",
+        reply_markup=cancel_kb(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(SearchFormSG.query, F.text)
+async def msg_search_process(message: Message, state: FSMContext):
+    q = message.text.strip().lstrip("#")
+    user = await db.get_user(message.from_user.id)
+    await state.clear()
+
+    if q.isdigit():
+        form = await db.get_form(int(q))
+        if form and (
+            user["role"] != "admin" or form["author_id"] == user["user_id"]
+        ):
+            await send_form_card(message, form, user)
+            return
+
+    forms = await db.get_forms(status="approved", tag_query=message.text.strip())
+    if not forms:
+        await message.answer(
+            "😔 По вашему запросу ничего не найдено.",
+            reply_markup=back_to_menu_kb(),
+        )
+        return
+
+    kb = InlineKeyboardBuilder()
+    for f in forms[:20]:
+        kb.button(
+            text=f"✅ Анкета #{f['id']} — {f['name']}",
+            callback_data=f"view_form:{f['id']}",
+        )
+    kb.button(text="🔙 В главное меню", callback_data="main_menu")
+    kb.adjust(1)
+    await message.answer(
+        f"🔍 Найдено анкет: <b>{len(forms)}</b>",
+        reply_markup=kb.as_markup(),
+        parse_mode="HTML",
+    )
+
+
+# --- ЖАЛОБА / СООБЩЕНИЕ ОБ ОШИБКЕ ОТ АДМИНА ---
+@router.callback_query(F.data.startswith("report_form:"))
+async def cb_report_start(callback: CallbackQuery, state: FSMContext):
+    form_id = int(callback.data.split(":")[1])
+    await state.set_state(ReportFormSG.description)
+    await state.update_data(report_form_id=form_id)
+    await callback.message.delete()
+    await callback.message.answer(
+        f"⚠️ <b>Сообщение об ошибке в Анкете #{form_id}</b>\n\n"
+        "Опишите подробно, что с этой анкетой не так или что нужно поправить:",
+        reply_markup=cancel_kb(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(ReportFormSG.description, F.text)
+async def msg_report_send(message: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    form_id = data["report_form_id"]
+    desc = message.text.strip()
+    await state.clear()
+
+    await db.add_log(
+        user_id=message.from_user.id,
+        action_type="REPORT",
+        details=f"Жалоба админа на анкету #{form_id}: {desc}",
+        form_id=form_id,
+    )
+
+    staff = await db.get_staff_by_roles(["dev", "owner", "editor"])
+    kb = InlineKeyboardBuilder()
+    kb.button(text=f"🔎 Открыть Анкету #{form_id}", callback_data=f"view_form:{form_id}")
+
+    alert_text = (
+        f"⚠️ <b>Сигнал от Админа по Анкете #{form_id}</b>\n"
+        f"👤 Отправил: <b>{message.from_user.full_name}</b> (<code>{message.from_user.id}</code>)\n\n"
+        f"📝 <b>Описание проблемы:</b>\n{desc}"
+    )
+    for member in staff:
+        try:
+            await bot.send_message(
+                chat_id=member["user_id"],
+                text=alert_text,
+                reply_markup=kb.as_markup(),
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+    await message.answer(
+        "✅ Ваше сообщение с описанием ошибки передано Владельцу и Редактору!",
+        reply_markup=back_to_menu_kb(),
+    )
+
