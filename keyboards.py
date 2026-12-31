@@ -125,9 +125,11 @@ def edit_fields_kb(form_id: int) -> InlineKeyboardMarkup:
     ]
     for label, field in fields:
         kb.button(text=label, callback_data=f"set_field:{form_id}:{field}")
+    kb.button(text="🗑 Удалить теги", callback_data=f"del_tags_menu:{form_id}")
     kb.button(text="🔙 Назад к анкете", callback_data=f"view_form:{form_id}")
-    kb.adjust(2, 2, 2, 1)
+    kb.adjust(2, 2, 2, 1, 1)
     return kb.as_markup()
+
 
 def back_to_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
