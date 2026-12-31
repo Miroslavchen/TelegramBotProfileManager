@@ -72,7 +72,6 @@ async def notify_moderators(bot: Bot):
     for member in staff:
         chat_id = member["user_id"]
         role = member.get("role")
-        # Редактор не видит заявки с тегом #vanish в счётчике уведомлений
         visible_forms = [
             f
             for f in pending_forms
@@ -212,14 +211,25 @@ async def step_tg_id(message: Message, state: FSMContext):
 
     existing = await db.get_form_by_tg_id(tg_id)
     if existing:
-        await message.answer(
-            f"❌ <b>Ошибка! Пользователь с таким Telegram ID уже существует в базе данных.</b>\n\n"
-            f"📄 Найдена: <b>Анкета #{existing['id']}</b> ({existing['name']})\n"
-            "Создание повторной анкеты невозможно. Напишите <b>Владельцу</b> или <b>Разработчику</b>.\n\n"
-            "Введите <b>другой ID</b> или нажмите «Отмена»:",
-            reply_markup=cancel_kb(),
-            parse_mode="HTML",
-        )
+        user = await db.get_user(message.from_user.id)
+        is_vanish = "#vanish" in existing.get("tags", "").lower()
+        if is_vanish and user.get("role") not in ("dev", "owner"):
+            await message.answer(
+                "❌ <b>Ошибка! Этот Telegram ID недоступен для добавления.</b>\n\n"
+                "Анкета с таким ID уже зарегистрирована в системе или скрыта настройками безопасности.\n"
+                "Введите <b>другой ID</b> или нажмите «Отмена»:",
+                reply_markup=cancel_kb(),
+                parse_mode="HTML",
+            )
+        else:
+            await message.answer(
+                f"❌ <b>Ошибка! Пользователь с таким Telegram ID уже существует в базе данных.</b>\n\n"
+                f"📄 Найдена: <b>Анкета #{existing['id']}</b> ({existing['name']})\n"
+                "Создание повторной анкеты невозможно. Напишите <b>Владельцу</b> или <b>Разработчику</b>.\n\n"
+                "Введите <b>другой ID</b> или нажмите «Отмена»:",
+                reply_markup=cancel_kb(),
+                parse_mode="HTML",
+            )
         return
 
     await state.update_data(target_tg_id=tg_id)
@@ -263,7 +273,7 @@ async def confirm_create_form(callback: CallbackQuery, state: FSMContext, bot: B
         await state.clear()
         await callback.message.delete()
         await callback.message.answer(
-            f"❌ <b>Ошибка!</b> Пользователь с ID <code>{data['target_tg_id']}</code> уже записан в <b>Анкету #{existing['id']}</b>.",
+            "❌ <b>Ошибка!</b> Пользователь с этим Telegram ID уже существует в базе.",
             reply_markup=back_to_menu_kb(),
             parse_mode="HTML",
         )
