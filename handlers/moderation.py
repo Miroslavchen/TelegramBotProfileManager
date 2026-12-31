@@ -1,6 +1,8 @@
+import re
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database import db
 from states import EditFormSG, RejectFormSG
 from keyboards import edit_fields_kb, back_to_menu_kb, cancel_kb
@@ -17,6 +19,29 @@ FIELD_LABELS = {
     "tags": "Теги (полная замена)",
     "append_tags": "Добавление тегов",
 }
+
+def _split_tags(tags_str: str) -> list[str]:
+    parts = [p.strip() for p in re.split(r"[,;\n]+", tags_str) if p.strip()]
+    if len(parts) == 1 and " #" in parts[0]:
+        parts = [p.strip() for p in parts[0].split() if p.strip()]
+    return parts
+
+def _build_delete_tags_kb(form_id: int, tags_list: list[str], selected: set[int]):
+    kb = InlineKeyboardBuilder()
+    for idx, tag in enumerate(tags_list):
+        mark = "🗑" if idx in selected else "⬜"
+        kb.button(
+            text=f"{mark} {tag}",
+            callback_data=f"tog_dtag:{form_id}:{idx}",
+        )
+    if selected:
+        kb.button(
+            text=f"✅ Подтвердить удаление ({len(selected)})",
+            callback_data=f"exec_dtag:{form_id}",
+        )
+    kb.button(text="🔙 Назад к полям", callback_data=f"edit_form:{form_id}")
+    kb.adjust(1)
+    return kb.as_markup()
 
 @router.callback_query(F.data.startswith("mod_approve:"))
 async def cb_mod_approve(callback: CallbackQuery, bot: Bot):
@@ -118,13 +143,97 @@ async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
         return
 
     await state.clear()
-    await callback.message.delete()
-    await callback.message.answer(
-        f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле для изменения:",
-        reply_markup=edit_fields_kb(form_id),
+    if callback.message.photo or callback.message.video:
+        await callback.message.delete()
+        await callback.message.answer(
+            f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле для изменения:",
+            reply_markup=edit_fields_kb(form_id),
+            parse_mode="HTML",
+        )
+    else:
+        await callback.message.edit_text(
+            f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле для изменения:",
+            reply_markup=edit_fields_kb(form_id),
+            parse_mode="HTML",
+        )
+    await callback.answer()
+@router.callback_query(F.data.startswith("del_tags_menu:"))
+async def cb_del_tags_menu(callback: CallbackQuery, state: FSMContext):
+    form_id = int(callback.data.split(":")[1])
+    form = await db.get_form(form_id)
+    if not form:
+        await callback.answer("Анкета не найдена.", show_alert=True)
+        return
+
+    tags_list = _split_tags(form.get("tags", ""))
+    if not tags_list:
+        await callback.answer("В этой анкете нет тегов для удаления.", show_alert=True)
+        return
+
+    await state.update_data(dtag_form_id=form_id, dtag_list=tags_list, dtag_sel=[])
+    await callback.message.edit_text(
+        f"🗑 <b>Удаление тегов — Анкета #{form_id}</b>\n\n"
+        "Нажимайте на теги, чтобы отметить их для удаления, затем нажмите <b>«✅ Подтвердить удаление»</b>:",
+        reply_markup=_build_delete_tags_kb(form_id, tags_list, set()),
         parse_mode="HTML",
     )
     await callback.answer()
+
+@router.callback_query(F.data.startswith("tog_dtag:"))
+async def cb_toggle_delete_tag(callback: CallbackQuery, state: FSMContext):
+    _, form_id_str, idx_str = callback.data.split(":")
+    form_id, idx = int(form_id_str), int(idx_str)
+    data = await state.get_data()
+
+    if data.get("dtag_form_id") != form_id:
+        form = await db.get_form(form_id)
+        tags_list = _split_tags(form.get("tags", "")) if form else []
+        selected = set()
+    else:
+        tags_list = data.get("dtag_list", [])
+        selected = set(data.get("dtag_sel", []))
+
+    if idx in selected:
+        selected.remove(idx)
+    else:
+        selected.add(idx)
+
+    await state.update_data(
+        dtag_form_id=form_id, dtag_list=tags_list, dtag_sel=list(selected)
+    )
+    await callback.message.edit_reply_markup(
+        reply_markup=_build_delete_tags_kb(form_id, tags_list, selected)
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("exec_dtag:"))
+async def cb_execute_delete_tags(callback: CallbackQuery, state: FSMContext):
+    form_id = int(callback.data.split(":")[1])
+    data = await state.get_data()
+    tags_list = data.get("dtag_list", [])
+    selected = set(data.get("dtag_sel", []))
+
+    if not selected:
+        await callback.answer("Сначала выберите хотя бы один тег!", show_alert=True)
+        return
+
+    removed = [t for i, t in enumerate(tags_list) if i in selected]
+    remaining = [t for i, t in enumerate(tags_list) if i not in selected]
+    new_tags_str = ", ".join(remaining) if remaining else "—"
+
+    updated = await db.update_form_field(form_id, "tags", new_tags_str)
+    user = await db.get_user(callback.from_user.id)
+
+    await db.add_log(
+        user_id=callback.from_user.id,
+        action_type="EDIT",
+        details=f"Анкета #{form_id} | Удалил теги: {', '.join(removed)} (остались: {new_tags_str})",
+        form_id=form_id,
+    )
+    await state.clear()
+    await callback.answer(f"Удалено тегов: {len(removed)}")
+    await send_form_card(callback, updated, user)
+
 @router.callback_query(F.data.startswith("set_field:"))
 async def cb_select_field(callback: CallbackQuery, state: FSMContext):
     _, form_id_str, field = callback.data.split(":")
@@ -197,18 +306,26 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
                 return
             dup = await db.get_form_by_tg_id(val)
             if dup and dup["id"] != form_id:
-                await message.answer(
-                    f"❌ <b>Ошибка!</b> Пользователь с таким Telegram ID уже существует "
-                    f"(<b>Анкета #{dup['id']}</b> — {dup['name']}). Изменить на этот ID нельзя!",
-                    reply_markup=cancel_kb(f"view_form:{form_id}"),
-                    parse_mode="HTML",
-                )
+                is_vanish = "#vanish" in dup.get("tags", "").lower()
+                if is_vanish and user.get("role") not in ("dev", "owner"):
+                    await message.answer(
+                        "❌ <b>Ошибка!</b> Этот Telegram ID недоступен для установки.",
+                        reply_markup=cancel_kb(f"view_form:{form_id}"),
+                        parse_mode="HTML",
+                    )
+                else:
+                    await message.answer(
+                        f"❌ <b>Ошибка!</b> Пользователь с таким Telegram ID уже существует "
+                        f"(<b>Анкета #{dup['id']}</b> — {dup['name']}). Изменить на этот ID нельзя!",
+                        reply_markup=cancel_kb(f"view_form:{form_id}"),
+                        parse_mode="HTML",
+                    )
                 return
             db_field = "target_tg_id"
         elif field == "append_tags":
             old_tags = old_form.get("tags", "").strip()
             added = message.text.strip()
-            val = f"{old_tags}, {added}" if old_tags else added
+            val = f"{old_tags}, {added}" if old_tags and old_tags != "—" else added
             db_field = "tags"
         else:
             val = message.text.strip()
