@@ -69,6 +69,16 @@ async def cb_edit_user(callback: CallbackQuery):
         await callback.answer("Пользователь не найден.", show_alert=True)
         return
 
+    # Защита: Владелец не может менять роль себе, другому Владельцу или Разработчику
+    if actor["role"] == "owner" and (
+        target["role"] in ("dev", "owner") or target_id == actor["user_id"]
+    ):
+        await callback.answer(
+            "🚫 Владелец не может изменять права себе или другим Владельцам.",
+            show_alert=True,
+        )
+        return
+
     kb = InlineKeyboardBuilder()
     if target["role"] == "editor":
         c_icon = "✅" if target["editor_can_create"] else "❌"
@@ -101,6 +111,7 @@ async def cb_edit_user(callback: CallbackQuery):
     )
     await callback.answer()
 
+
 @router.callback_query(F.data.startswith("toggle_perm:"))
 async def cb_toggle_perm(callback: CallbackQuery):
     _, target_id_str, perm = callback.data.split(":")
@@ -119,10 +130,15 @@ async def cb_set_role(callback: CallbackQuery):
     _, target_id_str, new_role = callback.data.split(":")
     target_id = int(target_id_str)
     actor = await db.get_user(callback.from_user.id)
+    target = await db.get_user(target_id)
 
-    if new_role == "owner" and actor["role"] != "dev":
-        await callback.answer("Назначать Владельца может только Разработчик.", show_alert=True)
-        return
+    if actor["role"] == "owner":
+        if new_role in ("dev", "owner") or target_id == actor["user_id"]:
+            await callback.answer("🚫 Недостаточно прав для этого действия.", show_alert=True)
+            return
+        if target and target["role"] in ("dev", "owner"):
+            await callback.answer("🚫 Вы не можете снять другого Владельца.", show_alert=True)
+            return
 
     await db.set_user_role(target_id, new_role)
     await db.add_log(
@@ -130,8 +146,13 @@ async def cb_set_role(callback: CallbackQuery):
         "ROLE_CHANGE",
         f"Назначил роль {new_role} пользователю {target_id}",
     )
-    callback.data = f"edit_user:{target_id}"
-    await cb_edit_user(callback)
+    if new_role == "guest":
+        await callback.answer("✅ Права пользователя сняты.")
+        await cb_staff_list(callback)
+    else:
+        callback.data = f"edit_user:{target_id}"
+        await cb_edit_user(callback)
+
 
 @router.callback_query(F.data == "add_staff")
 async def cb_add_staff_start(callback: CallbackQuery, state: FSMContext):
