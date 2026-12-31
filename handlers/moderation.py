@@ -103,6 +103,19 @@ async def msg_mod_reject_finish(message: Message, state: FSMContext, bot: Bot):
 @router.callback_query(F.data.startswith("edit_form:"))
 async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
     form_id = int(callback.data.split(":")[1])
+    user = await db.get_user(callback.from_user.id)
+    form = await db.get_form(form_id)
+    p_tags = await db.get_protected_tags()
+
+    if user["role"] == "editor" and any(
+        pt in form.get("tags", "").lower() for pt in p_tags
+    ):
+        await callback.answer(
+            "🔒 Эта анкета защищена спец-тегом. Редактировать могут только Владелец и Разработчик.",
+            show_alert=True,
+        )
+        return
+
     await state.clear()
     await callback.message.delete()
     await callback.message.answer(
@@ -111,7 +124,6 @@ async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await callback.answer()
-
 @router.callback_query(F.data.startswith("set_field:"))
 async def cb_select_field(callback: CallbackQuery, state: FSMContext):
     _, form_id_str, field = callback.data.split(":")
@@ -123,7 +135,7 @@ async def cb_select_field(callback: CallbackQuery, state: FSMContext):
     if field == "media_file_id":
         hint = "Отправьте новое <b>фото</b> или <b>видео</b>:"
     elif field == "age_birth":
-        hint = "Введите новую <b>дату рождения</b> в формате <code>ДД.ММ.ГГГГ</code> (возраст пересчитается сам):"
+        hint = "Введите новую <b>дату рождения</b> в формате <code>ДД.ММ.ГГГГ</code>:"
     else:
         hint = f"Введите новое значение для поля <b>«{label}»</b>:"
 
@@ -166,6 +178,20 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
             if not val:
                 await message.answer(
                     "⚠️ Неверный формат! Введите дату рождения в виде <code>ДД.ММ.ГГГГ</code>:",
+                    parse_mode="HTML",
+                )
+                return
+        elif field == "target_tg_id":
+            val = message.text.strip()
+            if not val.isdigit():
+                await message.answer("⚠️ ID Telegram должен состоять только из цифр.")
+                return
+            dup = await db.get_form_by_tg_id(val)
+            if dup and dup["id"] != form_id:
+                await message.answer(
+                    f"❌ <b>Ошибка!</b> Пользователь с таким Telegram ID уже существует в базе данных "
+                    f"(<b>Анкета #{dup['id']}</b> — {dup['name']}). Изменить на этот ID нельзя!",
+                    reply_markup=cancel_kb(f"view_form:{form_id}"),
                     parse_mode="HTML",
                 )
                 return
@@ -240,29 +266,3 @@ async def cb_my_logs(callback: CallbackQuery):
         text[:4000], reply_markup=back_to_menu_kb(), parse_mode="HTML"
     )
     await callback.answer()
-
-@router.callback_query(F.data.startswith("edit_form:"))
-async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
-    form_id = int(callback.data.split(":")[1])
-    user = await db.get_user(callback.from_user.id)
-    form = await db.get_form(form_id)
-    p_tags = await db.get_protected_tags()
-
-    if user["role"] == "editor" and any(
-        pt in form.get("tags", "").lower() for pt in p_tags
-    ):
-        await callback.answer(
-            "🔒 Эта анкета защищена спец-тегом. Редактировать могут только Владелец и Разработчик.",
-            show_alert=True,
-        )
-        return
-
-    await state.clear()
-    await callback.message.delete()
-    await callback.message.answer(
-        f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле для изменения:",
-        reply_markup=edit_fields_kb(form_id),
-        parse_mode="HTML",
-    )
-    await callback.answer()
-
