@@ -66,17 +66,27 @@ def format_form_caption(form_data: dict, form_id: int | str = "НОВАЯ") -> s
 async def notify_moderators(bot: Bot):
     staff = await db.get_staff_by_roles(["dev", "owner", "editor"])
     pending_forms = await db.get_forms(status="pending")
-    total_pending = len(pending_forms)
-    if total_pending == 0:
+    if not pending_forms:
         return
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="👀 Перейти к проверке", callback_data="list_forms:pending")
-    markup = kb.as_markup()
-    text = f"🔔 <b>Появилась новая анкета на одобрение x{total_pending}</b>"
 
     for member in staff:
         chat_id = member["user_id"]
+        role = member.get("role")
+        # Редактор не видит заявки с тегом #vanish в счётчике уведомлений
+        visible_forms = [
+            f
+            for f in pending_forms
+            if role in ("dev", "owner") or "#vanish" not in f.get("tags", "").lower()
+        ]
+        total_pending = len(visible_forms)
+        if total_pending == 0:
+            continue
+
+        kb = InlineKeyboardBuilder()
+        kb.button(text="👀 Перейти к проверке", callback_data="list_forms:pending")
+        markup = kb.as_markup()
+        text = f"🔔 <b>Появилась новая анкета на одобрение x{total_pending}</b>"
+
         existing = await db.get_notification(chat_id)
         if existing:
             try:
