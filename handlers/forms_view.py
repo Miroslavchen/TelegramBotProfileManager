@@ -16,11 +16,12 @@ router = Router()
 
 async def send_form_card(message_or_cb, form: dict, user: dict):
     p_tags = await db.get_protected_tags()
+    p_count = await db.count_punishments(form["target_tg_id"])
     caption = format_form_caption(form, form["id"])
     if user.get("role") == "editor" and is_form_protected(form, p_tags):
         caption += "\n\n🔒 <i>Редактирование ограничено Владельцем/Разработчиком</i>"
 
-    kb = form_actions_kb(form, user, p_tags)
+    kb = form_actions_kb(form, user, p_tags, p_count)
     target = (
         message_or_cb.message
         if isinstance(message_or_cb, CallbackQuery)
@@ -48,6 +49,66 @@ async def send_form_card(message_or_cb, form: dict, user: dict):
             parse_mode="HTML",
         )
 
+@router.callback_query(F.data.startswith("view_punish:"))
+async def cb_view_punishments(callback: CallbackQuery):
+    form_id = int(callback.data.split(":")[1])
+    form = await db.get_form(form_id)
+    user = await db.get_user(callback.from_user.id)
+    if not form:
+        await callback.answer("Анкета не найдена.", show_alert=True)
+        return
+
+    items = await db.get_punishments(form["target_tg_id"], limit=25)
+    if not items:
+        text = (
+            f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n\n"
+            "✅ <i>Нарушений в группе пока не зафиксировано.</i>"
+        )
+    else:
+        lines = [
+            f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n"
+        ]
+        for p in items:
+            dt = p["created_at"].strftime("%d.%m.%Y %H:%M")
+            lines.append(
+                f"• <code>[{dt}]</code> <b>{p['punish_type']}</b>: {p['details']}"
+            )
+        text = "\n".join(lines)
+
+    kb = InlineKeyboardBuilder()
+    if items and user and user["role"] in ("dev", "owner"):
+        kb.button(
+            text="🧹 Очистить историю наказаний",
+            callback_data=f"clear_punish:{form_id}",
+        )
+    kb.button(text="🔙 Назад к анкете", callback_data=f"view_form:{form_id}")
+    kb.adjust(1)
+
+    await callback.message.delete()
+    await callback.message.answer(
+        text[:4000], reply_markup=kb.as_markup(), parse_mode="HTML"
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("clear_punish:"))
+async def cb_clear_punishments(callback: CallbackQuery):
+    form_id = int(callback.data.split(":")[1])
+    user = await db.get_user(callback.from_user.id)
+    if not user or user["role"] not in ("dev", "owner"):
+        await callback.answer("Доступно только Владельцу и Разработчику.", show_alert=True)
+        return
+    form = await db.get_form(form_id)
+    if form:
+        await db.clear_punishments(form["target_tg_id"])
+        await db.add_log(
+            callback.from_user.id,
+            "CLEAR_PUNISH",
+            f"Очистил историю наказаний в анкете #{form_id}",
+            form_id=form_id,
+        )
+    await callback.answer("История наказаний очищена!")
+    callback.data = f"view_punish:{form_id}"
+    await cb_view_punishments(callback)
 @router.callback_query(F.data.startswith("list_forms:"))
 async def cb_list_forms(callback: CallbackQuery):
     mode = callback.data.split(":")[1]
