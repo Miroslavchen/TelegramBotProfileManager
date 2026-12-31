@@ -4,15 +4,23 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database import db
 from states import SearchFormSG, ReportFormSG
-from keyboards import form_actions_kb, back_to_menu_kb, cancel_kb
+from keyboards import (
+    form_actions_kb,
+    back_to_menu_kb,
+    cancel_kb,
+    is_form_protected,
+)
 from handlers.forms_create import format_form_caption
 
 router = Router()
 
-
 async def send_form_card(message_or_cb, form: dict, user: dict):
+    p_tags = await db.get_protected_tags()
     caption = format_form_caption(form, form["id"])
-    kb = form_actions_kb(form, user)
+    if user.get("role") == "editor" and is_form_protected(form, p_tags):
+        caption += "\n\n🔒 <i>Редактирование ограничено Владельцем/Разработчиком</i>"
+
+    kb = form_actions_kb(form, user, p_tags)
     target = (
         message_or_cb.message
         if isinstance(message_or_cb, CallbackQuery)
@@ -40,7 +48,6 @@ async def send_form_card(message_or_cb, form: dict, user: dict):
             parse_mode="HTML",
         )
 
-
 @router.callback_query(F.data.startswith("list_forms:"))
 async def cb_list_forms(callback: CallbackQuery):
     mode = callback.data.split(":")[1]
@@ -56,7 +63,6 @@ async def cb_list_forms(callback: CallbackQuery):
             return
         forms = await db.get_forms(status="pending")
         title = "⏳ <b>Анкеты на проверке:</b>"
-        # Сбрасываем счётчик непрочитанных уведомлений у проверяющего
         await db.clear_notification(callback.from_user.id)
     else:
         if role == "admin":
@@ -92,7 +98,6 @@ async def cb_list_forms(callback: CallbackQuery):
     )
     await callback.answer()
 
-
 @router.callback_query(F.data.startswith("view_form:"))
 async def cb_view_form(callback: CallbackQuery):
     form_id = int(callback.data.split(":")[1])
@@ -110,35 +115,34 @@ async def cb_view_form(callback: CallbackQuery):
     await send_form_card(callback, form, user)
     await callback.answer()
 
-
 @router.callback_query(F.data == "search_form")
 async def cb_search_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(SearchFormSG.query)
     await callback.message.edit_text(
         "🔍 <b>Поиск анкеты</b>\n\n"
-        "Введите <b>номер анкеты</b> (например: <code>15</code> или <code>#15</code>) "
-        "либо <b>тег</b> (например: <code>#москва</code>):",
+        "Введите <b>номер анкеты</b> (<code>15</code> или <code>#15</code>), "
+        "<b>имя</b> (например: <code>Анна</code>) или <b>тег</b> (<code>#москва</code>):",
         reply_markup=cancel_kb(),
         parse_mode="HTML",
     )
     await callback.answer()
 
-
 @router.message(SearchFormSG.query, F.text)
 async def msg_search_process(message: Message, state: FSMContext):
-    q = message.text.strip().lstrip("#")
+    raw = message.text.strip()
+    q_num = raw.lstrip("#")
     user = await db.get_user(message.from_user.id)
     await state.clear()
 
-    if q.isdigit():
-        form = await db.get_form(int(q))
+    if q_num.isdigit():
+        form = await db.get_form(int(q_num))
         if form and (
             user["role"] != "admin" or form["author_id"] == user["user_id"]
         ):
             await send_form_card(message, form, user)
             return
 
-    forms = await db.get_forms(status="approved", tag_query=message.text.strip())
+    forms = await db.search_forms_by_text(raw)
     if not forms:
         await message.answer(
             "😔 По вашему запросу ничего не найдено.",
@@ -147,7 +151,7 @@ async def msg_search_process(message: Message, state: FSMContext):
         return
 
     kb = InlineKeyboardBuilder()
-    for f in forms[:20]:
+    for f in forms[:25]:
         kb.button(
             text=f"✅ Анкета #{f['id']} — {f['name']}",
             callback_data=f"view_form:{f['id']}",
@@ -160,8 +164,6 @@ async def msg_search_process(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
 
-
-# --- ЖАЛОБА / СООБЩЕНИЕ ОБ ОШИБКЕ ОТ АДМИНА ---
 @router.callback_query(F.data.startswith("report_form:"))
 async def cb_report_start(callback: CallbackQuery, state: FSMContext):
     form_id = int(callback.data.split(":")[1])
@@ -170,12 +172,11 @@ async def cb_report_start(callback: CallbackQuery, state: FSMContext):
     await callback.message.delete()
     await callback.message.answer(
         f"⚠️ <b>Сообщение об ошибке в Анкете #{form_id}</b>\n\n"
-        "Опишите подробно, что с этой анкетой не так или что нужно поправить:",
+        "Опишите подробно, что с этой анкетой не так:",
         reply_markup=cancel_kb(),
         parse_mode="HTML",
     )
     await callback.answer()
-
 
 @router.message(ReportFormSG.description, F.text)
 async def msg_report_send(message: Message, state: FSMContext, bot: Bot):
@@ -215,4 +216,3 @@ async def msg_report_send(message: Message, state: FSMContext, bot: Bot):
         "✅ Ваше сообщение с описанием ошибки передано Владельцу и Редактору!",
         reply_markup=back_to_menu_kb(),
     )
-
