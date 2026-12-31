@@ -5,7 +5,7 @@ from database import db
 from states import EditFormSG, RejectFormSG
 from keyboards import edit_fields_kb, back_to_menu_kb, cancel_kb
 from handlers.forms_view import send_form_card
-from handlers.forms_create import notify_moderators
+from handlers.forms_create import notify_moderators, parse_birth_and_calc_age
 
 router = Router()
 
@@ -17,8 +17,6 @@ FIELD_LABELS = {
     "tags": "Теги",
 }
 
-
-# --- ОДОБРЕНИЕ АНКЕТЫ ---
 @router.callback_query(F.data.startswith("mod_approve:"))
 async def cb_mod_approve(callback: CallbackQuery, bot: Bot):
     form_id = int(callback.data.split(":")[1])
@@ -38,7 +36,6 @@ async def cb_mod_approve(callback: CallbackQuery, bot: Bot):
         details=f"Одобрил анкету #{form_id} ({form['name']})",
         form_id=form_id,
     )
-
     try:
         await bot.send_message(
             chat_id=form["author_id"],
@@ -51,8 +48,6 @@ async def cb_mod_approve(callback: CallbackQuery, bot: Bot):
     await send_form_card(callback, form, user)
     await callback.answer("Анкета одобрена!")
 
-
-# --- ОТКЛОНЕНИЕ С ПРИЧИНОЙ ---
 @router.callback_query(F.data.startswith("mod_reject:"))
 async def cb_mod_reject_start(callback: CallbackQuery, state: FSMContext):
     form_id = int(callback.data.split(":")[1])
@@ -66,12 +61,11 @@ async def cb_mod_reject_start(callback: CallbackQuery, state: FSMContext):
     await callback.message.delete()
     await callback.message.answer(
         f"❌ <b>Отклонение Анкеты #{form_id}</b>\n\n"
-        "Напишите причину отказа (она будет отправлена Админу, чтобы он мог исправить ошибки):",
+        "Напишите причину отказа (она будет отправлена Админу):",
         reply_markup=cancel_kb(),
         parse_mode="HTML",
     )
     await callback.answer()
-
 
 @router.message(RejectFormSG.reason, F.text)
 async def msg_mod_reject_finish(message: Message, state: FSMContext, bot: Bot):
@@ -87,7 +81,6 @@ async def msg_mod_reject_finish(message: Message, state: FSMContext, bot: Bot):
         details=f"Отклонил анкету #{form_id}. Причина: {reason}",
         form_id=form_id,
     )
-
     if form:
         try:
             await bot.send_message(
@@ -95,7 +88,7 @@ async def msg_mod_reject_finish(message: Message, state: FSMContext, bot: Bot):
                 text=(
                     f"❌ Ваша <b>Анкета #{form_id}</b> ({form['name']}) отклонена.\n"
                     f"📝 <b>Причина:</b> {reason}\n\n"
-                    "Вы можете открыть её в разделе «Мои анкеты», исправить и отправить повторно."
+                    "Откройте её в разделе «Мои анкеты», исправьте и отправьте повторно."
                 ),
                 parse_mode="HTML",
             )
@@ -107,20 +100,17 @@ async def msg_mod_reject_finish(message: Message, state: FSMContext, bot: Bot):
         reply_markup=back_to_menu_kb(),
     )
 
-
-# --- ГИБКОЕ РЕДАКТИРОВАНИЕ ПОЛЕЙ ---
 @router.callback_query(F.data.startswith("edit_form:"))
 async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
     form_id = int(callback.data.split(":")[1])
     await state.clear()
     await callback.message.delete()
     await callback.message.answer(
-        f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле, которое хотите изменить:",
+        f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле для изменения:",
         reply_markup=edit_fields_kb(form_id),
         parse_mode="HTML",
     )
     await callback.answer()
-
 
 @router.callback_query(F.data.startswith("set_field:"))
 async def cb_select_field(callback: CallbackQuery, state: FSMContext):
@@ -130,18 +120,19 @@ async def cb_select_field(callback: CallbackQuery, state: FSMContext):
     await state.update_data(edit_form_id=form_id, edit_field=field)
 
     label = FIELD_LABELS.get(field, field)
-    hint = (
-        "Отправьте новое <b>фото</b> или <b>видео</b>:"
-        if field == "media_file_id"
-        else f"Введите новое значение для поля <b>«{label}»</b>:"
-    )
+    if field == "media_file_id":
+        hint = "Отправьте новое <b>фото</b> или <b>видео</b>:"
+    elif field == "age_birth":
+        hint = "Введите новую <b>дату рождения</b> в формате <code>ДД.ММ.ГГГГ</code> (возраст пересчитается сам):"
+    else:
+        hint = f"Введите новое значение для поля <b>«{label}»</b>:"
+
     await callback.message.edit_text(
         f"✏️ Анкета #{form_id} | Поле: <b>{label}</b>\n\n{hint}",
         reply_markup=cancel_kb(f"view_form:{form_id}"),
         parse_mode="HTML",
     )
     await callback.answer()
-
 
 @router.message(EditFormSG.new_value)
 async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
@@ -170,7 +161,17 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
         if not message.text:
             await message.answer("⚠️ Ожидается текстовое значение.")
             return
-        val = message.text.strip()
+        if field == "age_birth":
+            val = parse_birth_and_calc_age(message.text)
+            if not val:
+                await message.answer(
+                    "⚠️ Неверный формат! Введите дату рождения в виде <code>ДД.ММ.ГГГГ</code>:",
+                    parse_mode="HTML",
+                )
+                return
+        else:
+            val = message.text.strip()
+
         old_val = old_form.get(field, "")
         updated = await db.update_form_field(form_id, field, val)
         label = FIELD_LABELS.get(field, field)
@@ -183,7 +184,6 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
         form_id=form_id,
     )
 
-    # Если админ исправил отклонённую анкету — возвращаем её на проверку
     if user["role"] == "admin" and old_form["status"] == "rejected":
         updated = await db.set_form_status(form_id, "pending", reject_reason=None)
         await notify_moderators(bot)
@@ -194,8 +194,6 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
     await state.clear()
     await send_form_card(message, updated, user)
 
-
-# --- УДАЛЕНИЕ АНКЕТЫ ---
 @router.callback_query(F.data.startswith("del_form:"))
 async def cb_delete_form(callback: CallbackQuery):
     form_id = int(callback.data.split(":")[1])
@@ -226,8 +224,6 @@ async def cb_delete_form(callback: CallbackQuery):
         await callback.answer("Не удалось удалить анкету.", show_alert=True)
     await callback.answer()
 
-
-# --- ИСТОРИЯ ДЕЙСТВИЙ РЕДАКТОРА ---
 @router.callback_query(F.data == "my_logs")
 async def cb_my_logs(callback: CallbackQuery):
     logs = await db.get_logs(user_id=callback.from_user.id, limit=25)
@@ -244,4 +240,3 @@ async def cb_my_logs(callback: CallbackQuery):
         text[:4000], reply_markup=back_to_menu_kb(), parse_mode="HTML"
     )
     await callback.answer()
-
