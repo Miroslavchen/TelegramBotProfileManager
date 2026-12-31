@@ -21,24 +21,20 @@ def _plural_years(age: int) -> str:
     return f"{age} лет"
 
 def parse_birth_and_calc_age(raw_text: str) -> str | None:
-    """Принимает ДД.ММ.ГГГГ (или ДД/ММ/ГГГГ, ДД-ММ-ГГГГ) и возвращает '21 год (14.05.2005)'."""
     clean = raw_text.strip().replace("/", ".").replace("-", ".")
     try:
         bdate = datetime.strptime(clean, "%d.%m.%Y").date()
     except ValueError:
         return None
-
     today = date.today()
     if bdate > today or bdate.year < 1920:
         return None
-
     age = today.year - bdate.year - (
         (today.month, today.day) < (bdate.month, bdate.day)
     )
     return f"{_plural_years(age)} ({bdate.strftime('%d.%m.%Y')})"
 
 def refresh_age_display(age_birth_str: str) -> str:
-    """Автоматически обновляет возраст при просмотре, если внутри строки есть дата ДД.ММ.ГГГГ."""
     match = re.search(r"(\d{2}\.\d{2}\.\d{4})", age_birth_str)
     if match:
         recalculated = parse_birth_and_calc_age(match.group(1))
@@ -132,7 +128,6 @@ async def start_create_form(callback: CallbackQuery, state: FSMContext):
             msg_text, reply_markup=cancel_kb(), parse_mode="HTML"
         )
     await callback.answer()
-
 @router.message(CreateFormSG.media)
 async def step_media(message: Message, state: FSMContext):
     if message.photo:
@@ -205,6 +200,18 @@ async def step_tg_id(message: Message, state: FSMContext):
         )
         return
 
+    existing = await db.get_form_by_tg_id(tg_id)
+    if existing:
+        await message.answer(
+            f"❌ <b>Ошибка! Пользователь с таким Telegram ID уже существует в базе данных.</b>\n\n"
+            f"📄 Найдена: <b>Анкета #{existing['id']}</b> ({existing['name']})\n"
+            "Создание повторной анкеты невозможно. Напишите <b>Владельцу</b> или <b>Разработчику</b>.\n\n"
+            "Введите <b>другой ID</b> или нажмите «Отмена»:",
+            reply_markup=cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+
     await state.update_data(target_tg_id=tg_id)
     await state.set_state(CreateFormSG.tags)
     await message.answer(
@@ -241,6 +248,18 @@ async def step_tags(message: Message, state: FSMContext):
 @router.callback_query(CreateFormSG.confirm, F.data == "confirm_form_yes")
 async def confirm_create_form(callback: CallbackQuery, state: FSMContext, bot: Bot):
     data = await state.get_data()
+    existing = await db.get_form_by_tg_id(data["target_tg_id"])
+    if existing:
+        await state.clear()
+        await callback.message.delete()
+        await callback.message.answer(
+            f"❌ <b>Ошибка!</b> Пользователь с ID <code>{data['target_tg_id']}</code> уже записан в <b>Анкету #{existing['id']}</b>.",
+            reply_markup=back_to_menu_kb(),
+            parse_mode="HTML",
+        )
+        await callback.answer()
+        return
+
     user = await db.get_user(callback.from_user.id)
     status = "pending" if user.get("role") == "admin" else "approved"
 
