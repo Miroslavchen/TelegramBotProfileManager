@@ -1,5 +1,7 @@
+import os
 import asyncio
 import logging
+from aiohttp import web
 from aiogram import Bot, Dispatcher
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -9,8 +11,19 @@ from utils.backup import setup_logging, generate_backup_file
 from utils.antiflood import AntiFloodMiddleware
 from handlers import start, forms_create, forms_view, moderation, admin_panel
 
+async def health_check(request):
+    return web.Response(text="Bot is alive!")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
 async def scheduled_daily_backup(bot: Bot):
-    """Автоматически отправляет бэкап базы Разработчикам и Владельцам раз в сутки."""
     try:
         backup_doc = await generate_backup_file()
         staff = await db.get_staff_by_roles(["dev", "owner"])
@@ -34,24 +47,22 @@ async def main():
     if not BOT_TOKEN:
         raise ValueError("Не задан BOT_TOKEN в переменных окружения!")
 
+    await start_web_server()
     await db.connect()
 
     bot = Bot(token=BOT_TOKEN)
     dp = Dispatcher()
 
-    # Подключаем антифлуд-защиту (не чаще 1 действия в 0.7 сек на человека)
     antiflood = AntiFloodMiddleware(rate_limit=0.7)
     dp.message.middleware(antiflood)
     dp.callback_query.middleware(antiflood)
 
-    # Подключаем все модули-обработчики
     dp.include_router(start.router)
     dp.include_router(forms_create.router)
     dp.include_router(forms_view.router)
     dp.include_router(moderation.router)
     dp.include_router(admin_panel.router)
 
-    # Запускаем планировщик авто-бэкапов каждые 24 часа
     scheduler = AsyncIOScheduler()
     scheduler.add_job(scheduled_daily_backup, "interval", hours=24, args=[bot])
     scheduler.start()
