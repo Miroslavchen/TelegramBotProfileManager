@@ -447,7 +447,7 @@ class Database:
             )
         return tags
 
-        async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
+    async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
         async with self.pool.acquire() as conn:
             u = [dict(r) for r in await conn.fetch("SELECT * FROM users;")]
             f = [dict(r) for r in await conn.fetch("SELECT * FROM forms ORDER BY id;")]
