@@ -14,11 +14,24 @@ from handlers.forms_create import format_form_caption
 
 router = Router()
 
+def can_see_form(form: dict, user: dict) -> bool:
+    """Проверяет, имеет ли пользователь право вообще видеть эту анкету (учёт #vanish)."""
+    role = user.get("role")
+    if role in ("dev", "owner"):
+        return True
+    if "#vanish" in form.get("tags", "").lower():
+        return False
+    if role == "admin" and form["author_id"] != user["user_id"]:
+        return False
+    return True
+
 async def send_form_card(message_or_cb, form: dict, user: dict):
     p_tags = await db.get_protected_tags()
     p_count = await db.count_punishments(form["target_tg_id"])
     caption = format_form_caption(form, form["id"])
-    if user.get("role") == "editor" and is_form_protected(form, p_tags):
+    if "#vanish" in form.get("tags", "").lower():
+        caption += "\n\n👻 <i>Скрытая анкета (#vanish) — видна только Владельцу и Разработчику</i>"
+    elif user.get("role") == "editor" and is_form_protected(form, p_tags):
         caption += "\n\n🔒 <i>Редактирование ограничено Владельцем/Разработчиком</i>"
 
     kb = form_actions_kb(form, user, p_tags, p_count)
@@ -54,7 +67,7 @@ async def cb_view_punishments(callback: CallbackQuery):
     form_id = int(callback.data.split(":")[1])
     form = await db.get_form(form_id)
     user = await db.get_user(callback.from_user.id)
-    if not form:
+    if not form or not can_see_form(form, user):
         await callback.answer("Анкета не найдена.", show_alert=True)
         return
 
@@ -116,21 +129,24 @@ async def cb_list_forms(callback: CallbackQuery):
     role = user.get("role")
 
     if mode == "my":
-        forms = await db.get_forms(author_id=user["user_id"])
+        raw_forms = await db.get_forms(author_id=user["user_id"])
         title = "📂 <b>Ваши анкеты:</b>"
     elif mode == "pending":
         if role not in ("dev", "owner", "editor"):
             await callback.answer("Нет доступа.", show_alert=True)
             return
-        forms = await db.get_forms(status="pending")
+        raw_forms = await db.get_forms(status="pending")
         title = "⏳ <b>Анкеты на проверке:</b>"
         await db.clear_notification(callback.from_user.id)
     else:
         if role == "admin":
             await callback.answer("Админам доступны только свои анкеты.", show_alert=True)
             return
-        forms = await db.get_forms(status="approved")
+        raw_forms = await db.get_forms(status="approved")
         title = "📚 <b>Одобренные анкеты в базе:</b>"
+
+    # Фильтруем анкеты с #vanish для всех, кроме dev и owner
+    forms = [f for f in raw_forms if can_see_form(f, user)]
 
     if not forms:
         await callback.message.edit_text(
@@ -145,8 +161,9 @@ async def cb_list_forms(callback: CallbackQuery):
     st_icons = {"pending": "⏳", "approved": "✅", "rejected": "❌"}
     for f in forms[:30]:
         icon = st_icons.get(f["status"], "")
+        vanish_mark = " 👻" if "#vanish" in f.get("tags", "").lower() else ""
         kb.button(
-            text=f"{icon} Анкета #{f['id']} — {f['name']}",
+            text=f"{icon}{vanish_mark} Анкета #{f['id']} — {f['name']}",
             callback_data=f"view_form:{f['id']}",
         )
     kb.button(text="🔙 В главное меню", callback_data="main_menu")
@@ -165,12 +182,8 @@ async def cb_view_form(callback: CallbackQuery):
     form = await db.get_form(form_id)
     user = await db.get_user(callback.from_user.id)
 
-    if not form:
+    if not form or not can_see_form(form, user):
         await callback.answer("Анкета не найдена или удалена.", show_alert=True)
-        return
-
-    if user["role"] == "admin" and form["author_id"] != user["user_id"]:
-        await callback.answer("Вы можете смотреть только свои анкеты.", show_alert=True)
         return
 
     await send_form_card(callback, form, user)
@@ -197,13 +210,12 @@ async def msg_search_process(message: Message, state: FSMContext):
 
     if q_num.isdigit():
         form = await db.get_form(int(q_num))
-        if form and (
-            user["role"] != "admin" or form["author_id"] == user["user_id"]
-        ):
+        if form and can_see_form(form, user):
             await send_form_card(message, form, user)
             return
 
-    forms = await db.search_forms_by_text(raw)
+    raw_forms = await db.search_forms_by_text(raw)
+    forms = [f for f in raw_forms if can_see_form(f, user)]
     if not forms:
         await message.answer(
             "😔 По вашему запросу ничего не найдено.",
@@ -213,8 +225,9 @@ async def msg_search_process(message: Message, state: FSMContext):
 
     kb = InlineKeyboardBuilder()
     for f in forms[:25]:
+        vanish_mark = " 👻" if "#vanish" in f.get("tags", "").lower() else ""
         kb.button(
-            text=f"✅ Анкета #{f['id']} — {f['name']}",
+            text=f"✅{vanish_mark} Анкета #{f['id']} — {f['name']}",
             callback_data=f"view_form:{f['id']}",
         )
     kb.button(text="🔙 В главное меню", callback_data="main_menu")
