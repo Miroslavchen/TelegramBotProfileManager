@@ -51,6 +51,14 @@ class Database:
                     updated_at TIMESTAMP DEFAULT NOW()
                 );
             """)
+            try:
+                await conn.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_forms_unique_tg_id
+                    ON forms (target_tg_id);
+                """)
+            except Exception as e:
+                logger.warning(f"Индекс уникальности TG ID: {e}")
+
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS action_logs (
                     id SERIAL PRIMARY KEY,
@@ -82,7 +90,7 @@ class Database:
                     "📋 Шаблон заполнения для Админа/Владельца",
                     "1. Отправьте чёткое фото или видео.\n"
                     "2. Укажите имя или никнейм.\n"
-                    "3. Укажите возраст и дату рождения.\n"
+                    "3. Укажите дату рождения (ДД.ММ.ГГГГ).\n"
                     "4. Укажите числовой ID Telegram аккаунта.\n"
                     "5. Укажите теги через запятую.",
                 ),
@@ -224,6 +232,13 @@ class Database:
             )
             return dict(row) if row else None
 
+    async def get_form_by_tg_id(self, target_tg_id: str) -> Optional[Dict[str, Any]]:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM forms WHERE target_tg_id = $1 LIMIT 1;",
+                str(target_tg_id).strip(),
+            )
+            return dict(row) if row else None
     async def get_forms(
         self,
         status: Optional[str] = None,
@@ -244,6 +259,20 @@ class Database:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 f"SELECT * FROM forms {where} ORDER BY id DESC;", *params
+            )
+            return [dict(r) for r in rows]
+
+    async def search_forms_by_text(self, query: str) -> List[Dict[str, Any]]:
+        pattern = f"%{query.strip().lower()}%"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM forms
+                WHERE status = 'approved'
+                  AND (LOWER(name) LIKE $1 OR LOWER(tags) LIKE $1)
+                ORDER BY id DESC;
+                """,
+                pattern,
             )
             return [dict(r) for r in rows]
 
@@ -280,6 +309,7 @@ class Database:
                     form_id,
                 )
             return dict(row) if row else None
+
     async def set_form_status(
         self, form_id: int, status: str, reject_reason: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
@@ -381,14 +411,6 @@ class Database:
                 key,
             )
 
-    async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
-        async with self.pool.acquire() as conn:
-            u = [dict(r) for r in await conn.fetch("SELECT * FROM users;")]
-            f = [dict(r) for r in await conn.fetch("SELECT * FROM forms ORDER BY id;")]
-            l = [dict(r) for r in await conn.fetch("SELECT * FROM action_logs ORDER BY id;")]
-            t = [dict(r) for r in await conn.fetch("SELECT * FROM templates;")]
-            return {"users": u, "forms": f, "action_logs": l, "templates": t}
-
     async def get_protected_tags(self) -> List[str]:
         row = await self.get_template("protected_tags")
         if not row or not row["content"].strip():
@@ -425,20 +447,12 @@ class Database:
             )
         return tags
 
-    async def search_forms_by_text(self, query: str) -> List[Dict[str, Any]]:
-        pattern = f"%{query.strip().lower()}%"
+    async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                """
-                SELECT * FROM forms
-                WHERE status = 'approved'
-                  AND (LOWER(name) LIKE $1 OR LOWER(tags) LIKE $1)
-                ORDER BY id DESC;
-                """,
-                pattern,
-            )
-            return [dict(r) for r in rows]
-
+            u = [dict(r) for r in await conn.fetch("SELECT * FROM users;")]
+            f = [dict(r) for r in await conn.fetch("SELECT * FROM forms ORDER BY id;")]
+            l = [dict(r) for r in await conn.fetch("SELECT * FROM action_logs ORDER BY id;")]
+            t = [dict(r) for r in await conn.fetch("SELECT * FROM templates;")]
+            return {"users": u, "forms": f, "action_logs": l, "templates": t}
 
 db = Database()
-
