@@ -11,63 +11,7 @@ from utils.backup import generate_backup_file, LOG_FILE
 
 router = Router()
 
-@router.callback_query(F.data == "admin_panel")
-async def cb_admin_panel(callback: CallbackQuery, state: FSMContext):
-    await state.clear()
-    user = await db.get_user(callback.from_user.id)
-    if not user or user["role"] not in ("dev", "owner"):
-        await callback.answer("Доступ запрещён.", show_alert=True)
-        return
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="👥 Список персонала и права", callback_data="staff_list")
-    kb.button(text="➕ Назначить роль по ID", callback_data="add_staff")
-    kb.button(text="🛡 Защищённые теги (от Редактора)", callback_data="protected_tags")
-    kb.button(text="📊 Общий журнал действий", callback_data="all_logs")
-    kb.button(text="💾 Скачать бэкап базы (JSON)", callback_data="make_backup")
-    kb.button(text="🔙 В главное меню", callback_data="main_menu")
-    kb.adjust(1)
-
-    await callback.message.edit_text(
-        "⚙️ <b>Панель управления и персонала</b>\n\nВыберите раздел:",
-        reply_markup=kb.as_markup(),
-        parse_mode="HTML",
-    )
-    await callback.answer()
-
-@router.callback_query(F.data == "staff_list")
-async def cb_staff_list(callback: CallbackQuery):
-    actor = await db.get_user(callback.from_user.id)
-    staff = await db.get_staff_by_roles(["dev", "owner", "editor", "admin"])
-    kb = InlineKeyboardBuilder()
-    lines = ["👥 <b>Текущий состав персонала:</b>\n"]
-
-    for s in staff:
-        r_name = ROLE_NAMES.get(s["role"], s["role"])
-        uname = f"@{s['username']}" if s.get("username") else "без ника"
-        lines.append(
-            f"• <b>{s.get('full_name') or 'Юзер'}</b> ({uname}) — {r_name} | <code>{s['user_id']}</code>"
-        )
-        # Разработчик видит кнопки настройки всех (кроме других dev), Владелец — только Редакторов и Админов
-        can_edit = (actor["role"] == "dev" and s["role"] != "dev") or (
-            actor["role"] == "owner" and s["role"] in ("editor", "admin")
-        )
-        if can_edit:
-            kb.button(
-                text=f"⚙️ Настроить: {s.get('full_name') or s['user_id']} ({r_name})",
-                callback_data=f"edit_user:{s['user_id']}",
-            )
-
-    kb.button(text="🔙 Назад", callback_data="admin_panel")
-    kb.adjust(1)
-    await callback.message.edit_text(
-        "\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML"
-    )
-    await callback.answer()
-
-@router.callback_query(F.data.startswith("edit_user:"))
-async def cb_edit_user(callback: CallbackQuery):
-    target_id = int(callback.data.split(":")[1])
+async def show_user_manage_card(callback: CallbackQuery, target_id: int):
     actor = await db.get_user(callback.from_user.id)
     target = await db.get_user(target_id)
     if not target:
@@ -115,6 +59,63 @@ async def cb_edit_user(callback: CallbackQuery):
     )
     await callback.answer()
 
+@router.callback_query(F.data == "admin_panel")
+async def cb_admin_panel(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    user = await db.get_user(callback.from_user.id)
+    if not user or user["role"] not in ("dev", "owner"):
+        await callback.answer("Доступ запрещён.", show_alert=True)
+        return
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text="👥 Список персонала и права", callback_data="staff_list")
+    kb.button(text="➕ Назначить роль по ID", callback_data="add_staff")
+    kb.button(text="🛡 Защищённые теги (от Редактора)", callback_data="protected_tags")
+    kb.button(text="📊 Общий журнал действий", callback_data="all_logs")
+    kb.button(text="💾 Скачать бэкап базы (JSON)", callback_data="make_backup")
+    kb.button(text="🔙 В главное меню", callback_data="main_menu")
+    kb.adjust(1)
+
+    await callback.message.edit_text(
+        "⚙️ <b>Панель управления и персонала</b>\n\nВыберите раздел:",
+        reply_markup=kb.as_markup(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+@router.callback_query(F.data == "staff_list")
+async def cb_staff_list(callback: CallbackQuery):
+    actor = await db.get_user(callback.from_user.id)
+    staff = await db.get_staff_by_roles(["dev", "owner", "editor", "admin"])
+    kb = InlineKeyboardBuilder()
+    lines = ["👥 <b>Текущий состав персонала:</b>\n"]
+
+    for s in staff:
+        r_name = ROLE_NAMES.get(s["role"], s["role"])
+        uname = f"@{s['username']}" if s.get("username") else "без ника"
+        lines.append(
+            f"• <b>{s.get('full_name') or 'Юзер'}</b> ({uname}) — {r_name} | <code>{s['user_id']}</code>"
+        )
+        can_edit = (actor["role"] == "dev" and s["role"] != "dev") or (
+            actor["role"] == "owner" and s["role"] in ("editor", "admin")
+        )
+        if can_edit:
+            kb.button(
+                text=f"⚙️ Настроить: {s.get('full_name') or s['user_id']} ({r_name})",
+                callback_data=f"edit_user:{s['user_id']}",
+            )
+
+    kb.button(text="🔙 Назад", callback_data="admin_panel")
+    kb.adjust(1)
+    await callback.message.edit_text(
+        "\n".join(lines), reply_markup=kb.as_markup(), parse_mode="HTML"
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("edit_user:"))
+async def cb_edit_user(callback: CallbackQuery):
+    target_id = int(callback.data.split(":")[1])
+    await show_user_manage_card(callback, target_id)
 @router.callback_query(F.data.startswith("toggle_perm:"))
 async def cb_toggle_perm(callback: CallbackQuery):
     _, target_id_str, perm = callback.data.split(":")
@@ -125,8 +126,7 @@ async def cb_toggle_perm(callback: CallbackQuery):
         "PERM_CHANGE",
         f"Переключил право {perm} для пользователя {target_id}",
     )
-    callback.data = f"edit_user:{target_id}"
-    await cb_edit_user(callback)
+    await show_user_manage_card(callback, target_id)
 
 @router.callback_query(F.data.startswith("set_role:"))
 async def cb_set_role(callback: CallbackQuery):
@@ -153,8 +153,7 @@ async def cb_set_role(callback: CallbackQuery):
         await callback.answer("✅ Права пользователя сняты.")
         await cb_staff_list(callback)
     else:
-        callback.data = f"edit_user:{target_id}"
-        await cb_edit_user(callback)
+        await show_user_manage_card(callback, target_id)
 
 @router.callback_query(F.data == "add_staff")
 async def cb_add_staff_start(callback: CallbackQuery, state: FSMContext):
@@ -211,6 +210,7 @@ async def cb_protected_tags(callback: CallbackQuery):
         parse_mode="HTML",
     )
     await callback.answer()
+
 @router.callback_query(F.data == "add_ptag")
 async def cb_add_ptag_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(AdminManageSG.add_protected_tag)
