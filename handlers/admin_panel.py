@@ -278,3 +278,49 @@ async def cb_download_syslog(callback: CallbackQuery):
         await callback.answer("Файл логов пока пуст.", show_alert=True)
     await callback.answer()
 
+@router.callback_query(F.data == "protected_tags")
+async def cb_protected_tags(callback: CallbackQuery):
+    tags = await db.get_protected_tags()
+    kb = InlineKeyboardBuilder()
+    for t in tags:
+        kb.button(text=f"❌ Удалить {t}", callback_data=f"del_ptag:{t}")
+    kb.button(text="➕ Добавить спец-тег", callback_data="add_ptag")
+    kb.button(text="🔙 Назад", callback_data="admin_panel")
+    kb.adjust(1)
+
+    list_str = ", ".join(f"<code>{t}</code>" for t in tags) if tags else "<i>пока не заданы</i>"
+    await callback.message.edit_text(
+        "🛡 <b>Защищённые теги (ограничение для Редактора)</b>\n\n"
+        "Анкеты с этими тегами сможет редактировать и удалять <b>только Владелец или Разработчик</b>:\n\n"
+        f"Текущие теги: {list_str}",
+        reply_markup=kb.as_markup(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+@router.callback_query(F.data == "add_ptag")
+async def cb_add_ptag_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(AdminManageSG.add_protected_tag)
+    await callback.message.edit_text(
+        "➕ Введите новый защищённый тег (например: <code>#vip</code> или <code>#админсостав</code>):",
+        reply_markup=cancel_kb("protected_tags"),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+@router.message(AdminManageSG.add_protected_tag, F.text)
+async def msg_add_ptag_save(message: Message, state: FSMContext):
+    tags = await db.add_protected_tag(message.text)
+    await state.clear()
+    await message.answer(
+        f"✅ Тег добавлен! Текущий список защищённых тегов: <code>{', '.join(tags)}</code>",
+        reply_markup=back_to_menu_kb(),
+        parse_mode="HTML",
+    )
+
+@router.callback_query(F.data.startswith("del_ptag:"))
+async def cb_del_ptag(callback: CallbackQuery):
+    tag = callback.data.split(":", 1)[1]
+    await db.remove_protected_tag(tag)
+    await cb_protected_tags(callback)
+
