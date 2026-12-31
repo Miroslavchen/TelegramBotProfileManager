@@ -447,7 +447,7 @@ class Database:
             )
         return tags
 
-    async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
+        async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
         async with self.pool.acquire() as conn:
             u = [dict(r) for r in await conn.fetch("SELECT * FROM users;")]
             f = [dict(r) for r in await conn.fetch("SELECT * FROM forms ORDER BY id;")]
@@ -455,7 +455,7 @@ class Database:
             t = [dict(r) for r in await conn.fetch("SELECT * FROM templates;")]
             return {"users": u, "forms": f, "action_logs": l, "templates": t}
 
-        async def ensure_punishments_table(self):
+    async def ensure_punishments_table(self):
         async with self.pool.acquire() as conn:
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS punishments (
