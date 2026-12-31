@@ -120,12 +120,13 @@ def edit_fields_kb(form_id: int) -> InlineKeyboardMarkup:
         ("👤 Имя", "name"),
         ("🎂 Возраст и ДР", "age_birth"),
         ("🆔 ИД ТГ аккаунта", "target_tg_id"),
-        ("🏷 Теги", "tags"),
+        ("🏷 Переписать теги", "tags"),
+        ("➕ Добавить теги", "append_tags"),
     ]
     for label, field in fields:
         kb.button(text=label, callback_data=f"set_field:{form_id}:{field}")
     kb.button(text="🔙 Назад к анкете", callback_data=f"view_form:{form_id}")
-    kb.adjust(2, 2, 1, 1)
+    kb.adjust(2, 2, 2, 1)
     return kb.as_markup()
 
 def back_to_menu_kb() -> InlineKeyboardMarkup:
