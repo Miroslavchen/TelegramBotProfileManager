@@ -240,3 +240,29 @@ async def cb_my_logs(callback: CallbackQuery):
         text[:4000], reply_markup=back_to_menu_kb(), parse_mode="HTML"
     )
     await callback.answer()
+
+@router.callback_query(F.data.startswith("edit_form:"))
+async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
+    form_id = int(callback.data.split(":")[1])
+    user = await db.get_user(callback.from_user.id)
+    form = await db.get_form(form_id)
+    p_tags = await db.get_protected_tags()
+
+    if user["role"] == "editor" and any(
+        pt in form.get("tags", "").lower() for pt in p_tags
+    ):
+        await callback.answer(
+            "🔒 Эта анкета защищена спец-тегом. Редактировать могут только Владелец и Разработчик.",
+            show_alert=True,
+        )
+        return
+
+    await state.clear()
+    await callback.message.delete()
+    await callback.message.answer(
+        f"✏️ <b>Редактирование Анкеты #{form_id}</b>\n\nВыберите поле для изменения:",
+        reply_markup=edit_fields_kb(form_id),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
