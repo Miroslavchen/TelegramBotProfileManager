@@ -455,4 +455,48 @@ class Database:
             t = [dict(r) for r in await conn.fetch("SELECT * FROM templates;")]
             return {"users": u, "forms": f, "action_logs": l, "templates": t}
 
+        async def ensure_punishments_table(self):
+        async with self.pool.acquire() as conn:
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS punishments (
+                    id SERIAL PRIMARY KEY,
+                    target_tg_id TEXT NOT NULL,
+                    punish_type TEXT NOT NULL,
+                    details TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT NOW()
+                );
+            """)
+
+    async def get_punishments(
+        self, target_tg_id: str, limit: int = 25
+    ) -> List[Dict[str, Any]]:
+        await self.ensure_punishments_table()
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM punishments
+                WHERE target_tg_id = $1
+                ORDER BY id DESC LIMIT $2;
+                """,
+                str(target_tg_id).strip(),
+                limit,
+            )
+            return [dict(r) for r in rows]
+
+    async def count_punishments(self, target_tg_id: str) -> int:
+        await self.ensure_punishments_table()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT COUNT(*) FROM punishments WHERE target_tg_id = $1;",
+                str(target_tg_id).strip(),
+            )
+
+    async def clear_punishments(self, target_tg_id: str):
+        await self.ensure_punishments_table()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM punishments WHERE target_tg_id = $1;",
+                str(target_tg_id).strip(),
+            )
+
 db = Database()
