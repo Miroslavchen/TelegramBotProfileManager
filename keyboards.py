@@ -61,7 +61,10 @@ def confirm_create_kb() -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 def form_actions_kb(
-    form: dict, user: dict, protected_tags: list[str] | None = None
+    form: dict,
+    user: dict,
+    protected_tags: list[str] | None = None,
+    punish_count: int = 0,
 ) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     role = user.get("role")
@@ -69,6 +72,11 @@ def form_actions_kb(
     status = form["status"]
     locked_for_editor = role == "editor" and is_form_protected(
         form, protected_tags or []
+    )
+
+    kb.button(
+        text=f"⚖️ История наказаний ({punish_count})",
+        callback_data=f"view_punish:{fid}",
     )
 
     if status == "pending" and role in ("dev", "owner", "editor"):
@@ -102,7 +110,7 @@ def form_actions_kb(
         kb.button(text="🗑 Удалить анкету", callback_data=f"del_form:{fid}")
 
     kb.button(text="🔙 В главное меню", callback_data="main_menu")
-    kb.adjust(2, 1)
+    kb.adjust(1, 2, 1)
     return kb.as_markup()
 
 def edit_fields_kb(form_id: int) -> InlineKeyboardMarkup:
