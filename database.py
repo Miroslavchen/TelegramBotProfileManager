@@ -5,19 +5,18 @@ from config import DATABASE_URL, DEV_IDS
 
 logger = logging.getLogger(__name__)
 
-
 class Database:
     def __init__(self):
         self.pool: Optional[asyncpg.Pool] = None
 
     async def connect(self):
         if not DATABASE_URL:
-            raise ValueError("Не указан DATABASE_URL в переменных окружения!")
+            raise ValueError("Не указан DATABASE_URL!")
         self.pool = await asyncpg.create_pool(
             dsn=DATABASE_URL, min_size=1, max_size=10
         )
         await self.init_tables()
-        logger.info("Успешное подключение к PostgreSQL (Neon).")
+        logger.info("Подключено к PostgreSQL (Neon).")
 
     async def close(self):
         if self.pool:
@@ -36,7 +35,6 @@ class Database:
                     created_at TIMESTAMP DEFAULT NOW()
                 );
             """)
-
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS forms (
                     id SERIAL PRIMARY KEY,
@@ -53,7 +51,6 @@ class Database:
                     updated_at TIMESTAMP DEFAULT NOW()
                 );
             """)
-
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS action_logs (
                     id SERIAL PRIMARY KEY,
@@ -64,7 +61,6 @@ class Database:
                     created_at TIMESTAMP DEFAULT NOW()
                 );
             """)
-
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS pending_notifications (
                     chat_id BIGINT PRIMARY KEY,
@@ -72,7 +68,6 @@ class Database:
                     count INT NOT NULL DEFAULT 1
                 );
             """)
-
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS templates (
                     key TEXT PRIMARY KEY,
@@ -81,32 +76,32 @@ class Database:
                 );
             """)
 
-            default_templates = [
+            tpls = [
                 (
                     "admin_guide",
                     "📋 Шаблон заполнения для Админа/Владельца",
                     "1. Отправьте чёткое фото или видео.\n"
                     "2. Укажите имя или никнейм.\n"
-                    "3. Укажите возраст и дату рождения (например: 21 год, 14.05.2005).\n"
+                    "3. Укажите возраст и дату рождения.\n"
                     "4. Укажите числовой ID Telegram аккаунта.\n"
-                    "5. Укажите теги через запятую (например: #актив, #москва).",
+                    "5. Укажите теги через запятую.",
                 ),
                 (
                     "editor_guide",
                     "✍️ Памятка для Редактора",
-                    "Проверяйте корректность ID аккаунта, отсутствие запрещённых тегов и читаемость даты рождения. Все ваши правки фиксируются в истории действий.",
+                    "Проверяйте корректность ID, тегов и даты рождения. Все правки записываются в историю.",
                 ),
             ]
-            for key, title, content in default_templates:
+            for k, t, c in tpls:
                 await conn.execute(
                     """
                     INSERT INTO templates (key, title, content)
                     VALUES ($1, $2, $3)
                     ON CONFLICT (key) DO NOTHING;
                     """,
-                    key,
-                    title,
-                    content,
+                    k,
+                    t,
+                    c,
                 )
 
             for dev_id in DEV_IDS:
@@ -122,7 +117,7 @@ class Database:
     async def upsert_user(
         self, user_id: int, username: Optional[str], full_name: str
     ) -> Dict[str, Any]:
-        default_role = "dev" if user_id in DEV_IDS else "guest"
+        def_role = "dev" if user_id in DEV_IDS else "guest"
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
@@ -131,13 +126,14 @@ class Database:
                 ON CONFLICT (user_id) DO UPDATE SET
                     username = EXCLUDED.username,
                     full_name = EXCLUDED.full_name,
-                    role = CASE WHEN users.user_id = ANY($5::bigint[]) THEN 'dev' ELSE users.role END
+                    role = CASE WHEN users.user_id = ANY($5::bigint[])
+                           THEN 'dev' ELSE users.role END
                 RETURNING *;
                 """,
                 user_id,
                 username,
                 full_name,
-                default_role,
+                def_role,
                 DEV_IDS,
             )
             return dict(row)
@@ -171,7 +167,7 @@ class Database:
         if perm_field not in ("editor_can_create", "editor_can_delete"):
             return None
         async with self.pool.acquire() as conn:
-            val = await conn.fetchval(
+            return await conn.fetchval(
                 f"""
                 UPDATE users
                 SET {perm_field} = NOT {perm_field}
@@ -180,7 +176,6 @@ class Database:
                 """,
                 editor_id,
             )
-            return val
 
     async def get_staff_by_roles(self, roles: List[str]) -> List[Dict[str, Any]]:
         async with self.pool.acquire() as conn:
@@ -235,25 +230,24 @@ class Database:
         author_id: Optional[int] = None,
         tag_query: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        conditions = []
-        params = []
+        conds, params = [], []
         if status:
             params.append(status)
-            conditions.append(f"status = ${len(params)}")
+            conds.append(f"status = ${len(params)}")
         if author_id:
             params.append(author_id)
-            conditions.append(f"author_id = ${len(params)}")
+            conds.append(f"author_id = ${len(params)}")
         if tag_query:
             params.append(f"%{tag_query.lower()}%")
-            conditions.append(f"LOWER(tags) LIKE ${len(params)}")
-
-        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-        query = f"SELECT * FROM forms {where_clause} ORDER BY id DESC;"
+            conds.append(f"LOWER(tags) LIKE ${len(params)}")
+        where = f"WHERE {' AND '.join(conds)}" if conds else ""
         async with self.pool.acquire() as conn:
-            rows = await conn.fetch(query, *params)
+            rows = await conn.fetch(
+                f"SELECT * FROM forms {where} ORDER BY id DESC;", *params
+            )
             return [dict(r) for r in rows]
 
-        async def update_form_field(
+    async def update_form_field(
         self,
         form_id: int,
         field: str,
@@ -286,7 +280,6 @@ class Database:
                     form_id,
                 )
             return dict(row) if row else None
-
     async def set_form_status(
         self, form_id: int, status: str, reject_reason: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
@@ -390,26 +383,11 @@ class Database:
 
     async def export_all_data(self) -> Dict[str, List[Dict[str, Any]]]:
         async with self.pool.acquire() as conn:
-            users = [dict(r) for r in await conn.fetch("SELECT * FROM users;")]
-            forms = [
-                dict(r)
-                for r in await conn.fetch("SELECT * FROM forms ORDER BY id;")
-            ]
-            logs = [
-                dict(r)
-                for r in await conn.fetch(
-                    "SELECT * FROM action_logs ORDER BY id;"
-                )
-            ]
-            templates = [
-                dict(r) for r in await conn.fetch("SELECT * FROM templates;")
-            ]
-            return {
-                "users": users,
-                "forms": forms,
-                "action_logs": logs,
-                "templates": templates,
-            }
-
+            u = [dict(r) for r in await conn.fetch("SELECT * FROM users;")]
+            f = [dict(r) for r in await conn.fetch("SELECT * FROM forms ORDER BY id;")]
+            l = [dict(r) for r in await conn.fetch("SELECT * FROM action_logs ORDER BY id;")]
+            t = [dict(r) for r in await conn.fetch("SELECT * FROM templates;")]
+            return {"users": u, "forms": f, "action_logs": l, "templates": t}
 
 db = Database()
+
