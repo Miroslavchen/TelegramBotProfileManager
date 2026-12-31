@@ -389,5 +389,56 @@ class Database:
             t = [dict(r) for r in await conn.fetch("SELECT * FROM templates;")]
             return {"users": u, "forms": f, "action_logs": l, "templates": t}
 
+    async def get_protected_tags(self) -> List[str]:
+        row = await self.get_template("protected_tags")
+        if not row or not row["content"].strip():
+            return []
+        return [t.strip().lower() for t in row["content"].split(",") if t.strip()]
+
+    async def add_protected_tag(self, tag: str) -> List[str]:
+        clean = tag.strip().lower()
+        if not clean.startswith("#"):
+            clean = f"#{clean}"
+        tags = await self.get_protected_tags()
+        if clean not in tags:
+            tags.append(clean)
+        val = ", ".join(tags)
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO templates (key, title, content)
+                VALUES ('protected_tags', 'Защищённые теги', $1)
+                ON CONFLICT (key) DO UPDATE SET content = $1;
+                """,
+                val,
+            )
+        return tags
+
+    async def remove_protected_tag(self, tag: str) -> List[str]:
+        clean = tag.strip().lower()
+        tags = [t for t in await self.get_protected_tags() if t != clean]
+        val = ", ".join(tags)
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE templates SET content = $1 WHERE key = 'protected_tags';",
+                val,
+            )
+        return tags
+
+    async def search_forms_by_text(self, query: str) -> List[Dict[str, Any]]:
+        pattern = f"%{query.strip().lower()}%"
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT * FROM forms
+                WHERE status = 'approved'
+                  AND (LOWER(name) LIKE $1 OR LOWER(tags) LIKE $1)
+                ORDER BY id DESC;
+                """,
+                pattern,
+            )
+            return [dict(r) for r in rows]
+
+
 db = Database()
 
