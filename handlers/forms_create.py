@@ -1,3 +1,5 @@
+import re
+from datetime import datetime, date
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -8,6 +10,41 @@ from keyboards import cancel_kb, confirm_create_kb, back_to_menu_kb
 
 router = Router()
 
+def _plural_years(age: int) -> str:
+    if 11 <= (age % 100) <= 19:
+        return f"{age} лет"
+    last = age % 10
+    if last == 1:
+        return f"{age} год"
+    if 2 <= last <= 4:
+        return f"{age} года"
+    return f"{age} лет"
+
+def parse_birth_and_calc_age(raw_text: str) -> str | None:
+    """Принимает ДД.ММ.ГГГГ (или ДД/ММ/ГГГГ, ДД-ММ-ГГГГ) и возвращает '21 год (14.05.2005)'."""
+    clean = raw_text.strip().replace("/", ".").replace("-", ".")
+    try:
+        bdate = datetime.strptime(clean, "%d.%m.%Y").date()
+    except ValueError:
+        return None
+
+    today = date.today()
+    if bdate > today or bdate.year < 1920:
+        return None
+
+    age = today.year - bdate.year - (
+        (today.month, today.day) < (bdate.month, bdate.day)
+    )
+    return f"{_plural_years(age)} ({bdate.strftime('%d.%m.%Y')})"
+
+def refresh_age_display(age_birth_str: str) -> str:
+    """Автоматически обновляет возраст при просмотре, если внутри строки есть дата ДД.ММ.ГГГГ."""
+    match = re.search(r"(\d{2}\.\d{2}\.\d{4})", age_birth_str)
+    if match:
+        recalculated = parse_birth_and_calc_age(match.group(1))
+        if recalculated:
+            return recalculated
+    return age_birth_str
 
 def format_form_caption(form_data: dict, form_id: int | str = "НОВАЯ") -> str:
     status_map = {
@@ -19,19 +56,18 @@ def format_form_caption(form_data: dict, form_id: int | str = "НОВАЯ") -> s
     st_line = f"Статус: {st}\n" if st else ""
     reason = form_data.get("reject_reason")
     reason_line = f"❗ Причина отказа: <i>{reason}</i>\n" if reason else ""
+    actual_age_birth = refresh_age_display(form_data["age_birth"])
 
     return (
         f"<b>Анкета #{form_id}</b>\n"
         f"{st_line}{reason_line}\n"
         f"<b>Имя:</b> {form_data['name']}\n"
-        f"<b>Возраст и дата рождения:</b> {form_data['age_birth']}\n"
+        f"<b>Возраст и дата рождения:</b> {actual_age_birth}\n"
         f"<b>ИД ТГ аккаунта:</b> <code>{form_data['target_tg_id']}</code>\n"
         f"<b>Теги:</b> {form_data['tags']}"
     )
 
-
 async def notify_moderators(bot: Bot):
-    """Отправляет или обновляет единое сообщение x1, x2... Владельцам и Редакторам."""
     staff = await db.get_staff_by_roles(["dev", "owner", "editor"])
     pending_forms = await db.get_forms(status="pending")
     total_pending = len(pending_forms)
@@ -41,7 +77,6 @@ async def notify_moderators(bot: Bot):
     kb = InlineKeyboardBuilder()
     kb.button(text="👀 Перейти к проверке", callback_data="list_forms:pending")
     markup = kb.as_markup()
-
     text = f"🔔 <b>Появилась новая анкета на одобрение x{total_pending}</b>"
 
     for member in staff:
@@ -61,8 +96,7 @@ async def notify_moderators(bot: Bot):
                 )
                 continue
             except Exception:
-                pass  # Если сообщение удалили в чате, отправим новое
-
+                pass
         try:
             sent = await bot.send_message(
                 chat_id=chat_id, text=text, reply_markup=markup, parse_mode="HTML"
@@ -70,7 +104,6 @@ async def notify_moderators(bot: Bot):
             await db.upsert_notification(chat_id, sent.message_id, total_pending)
         except Exception:
             pass
-
 
 @router.callback_query(F.data == "create_form")
 async def start_create_form(callback: CallbackQuery, state: FSMContext):
@@ -100,18 +133,15 @@ async def start_create_form(callback: CallbackQuery, state: FSMContext):
         )
     await callback.answer()
 
-
 @router.message(CreateFormSG.media)
 async def step_media(message: Message, state: FSMContext):
     if message.photo:
-        media_type = "photo"
-        file_id = message.photo[-1].file_id
+        media_type, file_id = "photo", message.photo[-1].file_id
     elif message.video:
-        media_type = "video"
-        file_id = message.video.file_id
+        media_type, file_id = "video", message.video.file_id
     else:
         await message.answer(
-            "⚠️ Пожалуйста, отправьте именно <b>фото</b> или <b>видео</b> (не файлом).",
+            "⚠️ Пожалуйста, отправьте именно <b>фото</b> или <b>видео</b>.",
             reply_markup=cancel_kb(),
             parse_mode="HTML",
         )
@@ -125,31 +155,39 @@ async def step_media(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
 
-
 @router.message(CreateFormSG.name, F.text)
 async def step_name(message: Message, state: FSMContext):
     await state.update_data(name=message.text.strip())
     await state.set_state(CreateFormSG.age_birth)
     await message.answer(
         "📝 <b>Шаг 3 из 5</b>\n\n"
-        "Введите <b>Возраст и дату рождения</b>\n"
-        "<i>(Например: 20 лет, 15.08.2006)</i>:",
+        "Введите <b>дату рождения</b> в формате <code>ДД.ММ.ГГГГ</code>\n"
+        "<i>(Например: 15.08.2006 — возраст бот посчитает автоматически)</i>:",
         reply_markup=cancel_kb(),
         parse_mode="HTML",
     )
-
 
 @router.message(CreateFormSG.age_birth, F.text)
 async def step_age_birth(message: Message, state: FSMContext):
-    await state.update_data(age_birth=message.text.strip())
+    formatted = parse_birth_and_calc_age(message.text)
+    if not formatted:
+        await message.answer(
+            "⚠️ Неверный формат даты! Введите дату рождения строго в виде "
+            "<code>ДД.ММ.ГГГГ</code> (например: <code>24.03.2004</code>):",
+            reply_markup=cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+
+    await state.update_data(age_birth=formatted)
     await state.set_state(CreateFormSG.target_tg_id)
     await message.answer(
+        f"✅ Записано: <b>{formatted}</b>\n\n"
         "📝 <b>Шаг 4 из 5</b>\n\n"
-        "Введите <b>ИД ТГ аккаунта</b> (цифрами) или перешлите любое сообщение от этого человека:",
+        "Введите <b>ИД ТГ аккаунта</b> (цифрами) или перешлите сообщение от пользователя:",
         reply_markup=cancel_kb(),
         parse_mode="HTML",
     )
-
 
 @router.message(CreateFormSG.target_tg_id)
 async def step_tg_id(message: Message, state: FSMContext):
@@ -161,8 +199,7 @@ async def step_tg_id(message: Message, state: FSMContext):
 
     if not tg_id:
         await message.answer(
-            "⚠️ Не удалось определить числовой ID (возможно, у пользователя скрыта пересылка).\n"
-            "Введите <b>цифровой ID</b> вручную:",
+            "⚠️ Не удалось определить числовой ID. Введите <b>цифровой ID</b> вручную:",
             reply_markup=cancel_kb(),
             parse_mode="HTML",
         )
@@ -176,7 +213,6 @@ async def step_tg_id(message: Message, state: FSMContext):
         reply_markup=cancel_kb(),
         parse_mode="HTML",
     )
-
 
 @router.message(CreateFormSG.tags, F.text)
 async def step_tags(message: Message, state: FSMContext):
@@ -202,15 +238,11 @@ async def step_tags(message: Message, state: FSMContext):
             parse_mode="HTML",
         )
 
-
 @router.callback_query(CreateFormSG.confirm, F.data == "confirm_form_yes")
 async def confirm_create_form(callback: CallbackQuery, state: FSMContext, bot: Bot):
     data = await state.get_data()
     user = await db.get_user(callback.from_user.id)
-    role = user.get("role")
-
-    # Админ отправляет на проверку, Владелец/Разработчик/Редактор публикуют сразу
-    status = "pending" if role == "admin" else "approved"
+    status = "pending" if user.get("role") == "admin" else "approved"
 
     created = await db.create_form(
         media_type=data["media_type"],
@@ -233,7 +265,7 @@ async def confirm_create_form(callback: CallbackQuery, state: FSMContext, bot: B
 
     if status == "pending":
         await callback.message.answer(
-            f"✅ <b>Анкета #{created['id']}</b> сохранена и отправлена на одобрение Владельцу и Редактору!",
+            f"✅ <b>Анкета #{created['id']}</b> сохранена и отправлена на одобрение!",
             reply_markup=back_to_menu_kb(),
             parse_mode="HTML",
         )
@@ -245,4 +277,3 @@ async def confirm_create_form(callback: CallbackQuery, state: FSMContext, bot: B
             parse_mode="HTML",
         )
     await callback.answer()
-
