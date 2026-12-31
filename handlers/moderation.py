@@ -14,7 +14,8 @@ FIELD_LABELS = {
     "name": "Имя",
     "age_birth": "Возраст и ДР",
     "target_tg_id": "ИД ТГ аккаунта",
-    "tags": "Теги",
+    "tags": "Теги (полная замена)",
+    "append_tags": "Добавление тегов",
 }
 
 @router.callback_query(F.data.startswith("mod_approve:"))
@@ -128,6 +129,7 @@ async def cb_edit_form_menu(callback: CallbackQuery, state: FSMContext):
 async def cb_select_field(callback: CallbackQuery, state: FSMContext):
     _, form_id_str, field = callback.data.split(":")
     form_id = int(form_id_str)
+    form = await db.get_form(form_id)
     await state.set_state(EditFormSG.new_value)
     await state.update_data(edit_form_id=form_id, edit_field=field)
 
@@ -136,6 +138,12 @@ async def cb_select_field(callback: CallbackQuery, state: FSMContext):
         hint = "Отправьте новое <b>фото</b> или <b>видео</b>:"
     elif field == "age_birth":
         hint = "Введите новую <b>дату рождения</b> в формате <code>ДД.ММ.ГГГГ</code>:"
+    elif field == "append_tags":
+        cur = form.get("tags", "") if form else ""
+        hint = (
+            f"Текущие теги: <code>{cur}</code>\n\n"
+            "Введите <b>1 или несколько тегов</b>, которые нужно прибавить к существующим:"
+        )
     else:
         hint = f"Введите новое значение для поля <b>«{label}»</b>:"
 
@@ -181,6 +189,7 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
                     parse_mode="HTML",
                 )
                 return
+            db_field = "age_birth"
         elif field == "target_tg_id":
             val = message.text.strip()
             if not val.isdigit():
@@ -189,17 +198,24 @@ async def msg_save_edited_field(message: Message, state: FSMContext, bot: Bot):
             dup = await db.get_form_by_tg_id(val)
             if dup and dup["id"] != form_id:
                 await message.answer(
-                    f"❌ <b>Ошибка!</b> Пользователь с таким Telegram ID уже существует в базе данных "
+                    f"❌ <b>Ошибка!</b> Пользователь с таким Telegram ID уже существует "
                     f"(<b>Анкета #{dup['id']}</b> — {dup['name']}). Изменить на этот ID нельзя!",
                     reply_markup=cancel_kb(f"view_form:{form_id}"),
                     parse_mode="HTML",
                 )
                 return
+            db_field = "target_tg_id"
+        elif field == "append_tags":
+            old_tags = old_form.get("tags", "").strip()
+            added = message.text.strip()
+            val = f"{old_tags}, {added}" if old_tags else added
+            db_field = "tags"
         else:
             val = message.text.strip()
+            db_field = field
 
-        old_val = old_form.get(field, "")
-        updated = await db.update_form_field(form_id, field, val)
+        old_val = old_form.get(db_field, "")
+        updated = await db.update_form_field(form_id, db_field, val)
         label = FIELD_LABELS.get(field, field)
         diff = f"Поле «{label}»: «{old_val}» -> «{val}»"
 
