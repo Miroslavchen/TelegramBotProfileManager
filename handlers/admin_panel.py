@@ -37,6 +37,7 @@ async def cb_admin_panel(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "staff_list")
 async def cb_staff_list(callback: CallbackQuery):
+    actor = await db.get_user(callback.from_user.id)
     staff = await db.get_staff_by_roles(["dev", "owner", "editor", "admin"])
     kb = InlineKeyboardBuilder()
     lines = ["👥 <b>Текущий состав персонала:</b>\n"]
@@ -47,7 +48,11 @@ async def cb_staff_list(callback: CallbackQuery):
         lines.append(
             f"• <b>{s.get('full_name') or 'Юзер'}</b> ({uname}) — {r_name} | <code>{s['user_id']}</code>"
         )
-        if s["role"] != "dev":
+        # Разработчик видит кнопки настройки всех (кроме других dev), Владелец — только Редакторов и Админов
+        can_edit = (actor["role"] == "dev" and s["role"] != "dev") or (
+            actor["role"] == "owner" and s["role"] in ("editor", "admin")
+        )
+        if can_edit:
             kb.button(
                 text=f"⚙️ Настроить: {s.get('full_name') or s['user_id']} ({r_name})",
                 callback_data=f"edit_user:{s['user_id']}",
@@ -69,7 +74,6 @@ async def cb_edit_user(callback: CallbackQuery):
         await callback.answer("Пользователь не найден.", show_alert=True)
         return
 
-    # Защита: Владелец не может менять роль себе, другому Владельцу или Разработчику
     if actor["role"] == "owner" and (
         target["role"] in ("dev", "owner") or target_id == actor["user_id"]
     ):
@@ -111,7 +115,6 @@ async def cb_edit_user(callback: CallbackQuery):
     )
     await callback.answer()
 
-
 @router.callback_query(F.data.startswith("toggle_perm:"))
 async def cb_toggle_perm(callback: CallbackQuery):
     _, target_id_str, perm = callback.data.split(":")
@@ -134,10 +137,10 @@ async def cb_set_role(callback: CallbackQuery):
 
     if actor["role"] == "owner":
         if new_role in ("dev", "owner") or target_id == actor["user_id"]:
-            await callback.answer("🚫 Недостаточно прав для этого действия.", show_alert=True)
+            await callback.answer("🚫 Недостаточно прав.", show_alert=True)
             return
         if target and target["role"] in ("dev", "owner"):
-            await callback.answer("🚫 Вы не можете снять другого Владельца.", show_alert=True)
+            await callback.answer("🚫 Нельзя снять другого Владельца.", show_alert=True)
             return
 
     await db.set_user_role(target_id, new_role)
@@ -152,7 +155,6 @@ async def cb_set_role(callback: CallbackQuery):
     else:
         callback.data = f"edit_user:{target_id}"
         await cb_edit_user(callback)
-
 
 @router.callback_query(F.data == "add_staff")
 async def cb_add_staff_start(callback: CallbackQuery, state: FSMContext):
@@ -175,18 +177,17 @@ async def msg_add_staff_id(message: Message, state: FSMContext):
     await state.clear()
 
     kb = InlineKeyboardBuilder()
-    kb.button(text="⚙️ Настроить роль пользователя", callback_data=f"edit_user:{target_id}")
+    kb.button(text="⚙️ Настроить роль", callback_data=f"edit_user:{target_id}")
     kb.button(text="🔙 В панель управления", callback_data="admin_panel")
     kb.adjust(1)
 
     await message.answer(
-        f"✅ Пользователь <code>{target_id}</code> добавлен с ролью <b>Админ</b>.\n"
-        "Вы можете сразу изменить его роль на Редактора или Владельца:",
+        f"✅ Пользователь <code>{target_id}</code> добавлен как <b>Админ</b>.\n"
+        "Вы можете сразу изменить его роль:",
         reply_markup=kb.as_markup(),
         parse_mode="HTML",
     )
 
-# --- ЗАЩИЩЁННЫЕ ТЕГИ (ОГРАНИЧЕНИЕ ДЛЯ РЕДАКТОРА) ---
 @router.callback_query(F.data == "protected_tags")
 async def cb_protected_tags(callback: CallbackQuery):
     tags = await db.get_protected_tags()
@@ -204,18 +205,17 @@ async def cb_protected_tags(callback: CallbackQuery):
     )
     await callback.message.edit_text(
         "🛡 <b>Защищённые теги (ограничение для Редактора)</b>\n\n"
-        "Анкеты с этими тегами сможет редактировать и удалять <b>только Владелец или Разработчик</b>:\n\n"
+        "Анкеты с этими тегами сможет менять <b>только Владелец или Разработчик</b>:\n\n"
         f"Текущие теги: {list_str}",
         reply_markup=kb.as_markup(),
         parse_mode="HTML",
     )
     await callback.answer()
-
 @router.callback_query(F.data == "add_ptag")
 async def cb_add_ptag_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(AdminManageSG.add_protected_tag)
     await callback.message.edit_text(
-        "➕ Введите новый защищённый тег (например: <code>#vip</code> или <code>#админсостав</code>):",
+        "➕ Введите новый защищённый тег (например: <code>#vip</code>):",
         reply_markup=cancel_kb("protected_tags"),
         parse_mode="HTML",
     )
@@ -226,7 +226,7 @@ async def msg_add_ptag_save(message: Message, state: FSMContext):
     tags = await db.add_protected_tag(message.text)
     await state.clear()
     await message.answer(
-        f"✅ Тег добавлен! Текущий список защищённых тегов: <code>{', '.join(tags)}</code>",
+        f"✅ Тег добавлен! Список: <code>{', '.join(tags)}</code>",
         reply_markup=back_to_menu_kb(),
         parse_mode="HTML",
     )
@@ -243,12 +243,10 @@ async def cb_all_logs(callback: CallbackQuery):
     if not logs:
         text = "📊 <b>Журнал событий пуст.</b>"
     else:
-        lines = ["📊 <b>Последние 30 событий в системе:</b>\n"]
+        lines = ["📊 <b>Последние 30 событий:</b>\n"]
         for item in logs:
             dt = item["created_at"].strftime("%d.%m %H:%M")
-            lines.append(
-                f"• <code>[{dt}]</code> (ID {item['user_id']}): {item['details']}"
-            )
+            lines.append(f"• <code>[{dt}]</code> (ID {item['user_id']}): {item['details']}")
         text = "\n".join(lines)
 
     kb = InlineKeyboardBuilder()
@@ -260,7 +258,7 @@ async def cb_all_logs(callback: CallbackQuery):
 
 @router.callback_query(F.data == "make_backup")
 async def cb_make_backup(callback: CallbackQuery):
-    await callback.answer("Формирую резервную копию...")
+    await callback.answer("Формирую бэкап...")
     backup_doc = await generate_backup_file()
     await callback.message.answer_document(
         document=backup_doc,
@@ -273,23 +271,17 @@ async def cb_dev_panel(callback: CallbackQuery):
     user = await db.get_user(callback.from_user.id)
     if not user or user["role"] != "dev":
         await callback.answer("Только для Разработчика.", show_alert=True)
-        return 
+        return
+
     kb = InlineKeyboardBuilder()
-    kb.button(
-        text="📝 Изменить шаблон Админа/Владельца",
-        callback_data="edit_tpl:admin_guide",
-    )
-    kb.button(
-        text="📝 Изменить памятку Редактора",
-        callback_data="edit_tpl:editor_guide",
-    )
-    kb.button(text="📄 Скачать системный bot.log", callback_data="download_syslog")
+    kb.button(text="📝 Шаблон Админа/Владельца", callback_data="edit_tpl:admin_guide")
+    kb.button(text="📝 Памятка Редактора", callback_data="edit_tpl:editor_guide")
+    kb.button(text="📄 Скачать bot.log", callback_data="download_syslog")
     kb.button(text="🔙 В главное меню", callback_data="main_menu")
     kb.adjust(1)
 
     await callback.message.edit_text(
-        "🛠 <b>Инструментарий Разработчика</b>\n\n"
-        "Здесь можно редактировать системные шаблоны и скачивать логи сервера:",
+        "🛠 <b>Инструментарий Разработчика</b>\n\nВыберите действие:",
         reply_markup=kb.as_markup(),
         parse_mode="HTML",
     )
@@ -305,7 +297,7 @@ async def cb_edit_tpl_start(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_text(
         f"📝 <b>Редактирование: {tpl['title']}</b>\n\n"
         f"<b>Текущий текст:</b>\n{tpl['content']}\n\n"
-        "Отправьте новый текст шаблона ответным сообщением:",
+        "Отправьте новый текст шаблона:",
         reply_markup=cancel_kb("dev_panel"),
         parse_mode="HTML",
     )
@@ -314,22 +306,17 @@ async def cb_edit_tpl_start(callback: CallbackQuery, state: FSMContext):
 @router.message(AdminManageSG.edit_template, F.text)
 async def msg_edit_tpl_save(message: Message, state: FSMContext):
     data = await state.get_data()
-    tpl_key = data["tpl_key"]
-    await db.update_template(tpl_key, message.text.strip())
+    await db.update_template(data["tpl_key"], message.text.strip())
     await state.clear()
-    await message.answer(
-        "✅ Текст шаблона успешно обновлён!", reply_markup=back_to_menu_kb()
-    )
+    await message.answer("✅ Шаблон обновлён!", reply_markup=back_to_menu_kb())
 
 @router.callback_query(F.data == "download_syslog")
 async def cb_download_syslog(callback: CallbackQuery):
     if os.path.exists(LOG_FILE):
         await callback.message.answer_document(
             document=FSInputFile(LOG_FILE),
-            caption="📄 Системный файл логов сервера (`bot.log`).",
+            caption="📄 Системный файл логов (`bot.log`).",
         )
     else:
         await callback.answer("Файл логов пока пуст.", show_alert=True)
     await callback.answer()
-
-
