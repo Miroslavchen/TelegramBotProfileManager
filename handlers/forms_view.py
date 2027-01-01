@@ -1,3 +1,4 @@
+import math
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -15,6 +16,8 @@ from handlers.forms_create import format_form_caption
 
 router = Router()
 
+PAGE_SIZE = 10
+
 def can_see_form(form: dict, user: dict) -> bool:
     role = user.get("role")
     if role in ("dev", "owner"):
@@ -25,6 +28,62 @@ def can_see_form(form: dict, user: dict) -> bool:
         return False
     return True
 
+def build_forms_page_kb(forms: list[dict], mode: str, page: int):
+    total = len(forms)
+    total_pages = max(1, math.ceil(total / PAGE_SIZE))
+    page = max(1, min(page, total_pages))
+    start = (page - 1) * PAGE_SIZE
+    chunk = forms[start : start + PAGE_SIZE]
+
+    kb = InlineKeyboardBuilder()
+    st_icons = {"pending": "⏳", "approved": "✅", "rejected": "❌"}
+
+    for f in chunk:
+        icon = st_icons.get(f["status"], "")
+        vanish_mark = " 👻" if "#vanish" in f.get("tags", "").lower() else ""
+        kb.button(
+            text=f"{icon}{vanish_mark} Анкета #{f['id']} — {f['name']}",
+            callback_data=f"view_form:{f['id']}",
+        )
+    kb.adjust(1)
+
+    if total_pages > 1:
+        nav = InlineKeyboardBuilder()
+        prev_p = total_pages if page == 1 else page - 1
+        next_p = 1 if page == total_pages else page + 1
+        nav.button(text="⬅️", callback_data=f"forms_page:{mode}:{prev_p}")
+        nav.button(
+            text=f"📄 {page} / {total_pages}",
+            callback_data=f"forms_pick:{mode}:{page}",
+        )
+        nav.button(text="➡️", callback_data=f"forms_page:{mode}:{next_p}")
+        nav.adjust(3)
+        kb.attach(nav)
+
+    back_kb = InlineKeyboardBuilder()
+    back_kb.button(text="🔙 В главное меню", callback_data="main_menu")
+    kb.attach(back_kb)
+    return kb.as_markup(), page, total_pages
+
+async def _fetch_visible_forms(mode: str, user: dict) -> tuple[list[dict], str] | None:
+    role = user.get("role")
+    if mode == "my":
+        raw_forms = await db.get_forms(author_id=user["user_id"])
+        title = "📂 <b>Ваши анкеты</b>"
+    elif mode == "pending":
+        if role not in ("dev", "owner", "editor"):
+            return None
+        raw_forms = await db.get_forms(status="pending")
+        title = "⏳ <b>Анкеты на проверке</b>"
+        await db.clear_notification(user["user_id"])
+    else:
+        if role == "admin":
+            return None
+        raw_forms = await db.get_forms(status="approved")
+        title = "📚 <b>Одобренные анкеты в базе</b>"
+
+    forms = [f for f in raw_forms if can_see_form(f, user)]
+    return forms, title
 async def send_form_card(message_or_cb, form: dict, user: dict):
     p_tags = await db.get_protected_tags()
     p_count = await pun.count_punishments(form["target_tg_id"])
@@ -135,50 +194,84 @@ async def cb_clear_punishments(callback: CallbackQuery):
 async def cb_list_forms(callback: CallbackQuery):
     mode = callback.data.split(":")[1]
     user = await db.get_user(callback.from_user.id)
-    role = user.get("role")
+    res = await _fetch_visible_forms(mode, user)
+    if res is None:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
 
-    if mode == "my":
-        raw_forms = await db.get_forms(author_id=user["user_id"])
-        title = "📂 <b>Ваши анкеты:</b>"
-    elif mode == "pending":
-        if role not in ("dev", "owner", "editor"):
-            await callback.answer("Нет доступа.", show_alert=True)
-            return
-        raw_forms = await db.get_forms(status="pending")
-        title = "⏳ <b>Анкеты на проверке:</b>"
-        await db.clear_notification(callback.from_user.id)
-    else:
-        if role == "admin":
-            await callback.answer("Админам доступны только свои анкеты.", show_alert=True)
-            return
-        raw_forms = await db.get_forms(status="approved")
-        title = "📚 <b>Одобренные анкеты в базе:</b>"
-
-    forms = [f for f in raw_forms if can_see_form(f, user)]
-
+    forms, title = res
     if not forms:
         await callback.message.edit_text(
-            f"{title}\n\n<i>Список пока пуст.</i>",
+            f"{title}:\n\n<i>Список пока пуст.</i>",
             reply_markup=back_to_menu_kb(),
             parse_mode="HTML",
         )
         await callback.answer()
         return
 
-    kb = InlineKeyboardBuilder()
-    st_icons = {"pending": "⏳", "approved": "✅", "rejected": "❌"}
-    for f in forms[:30]:
-        icon = st_icons.get(f["status"], "")
-        vanish_mark = " 👻" if "#vanish" in f.get("tags", "").lower() else ""
-        kb.button(
-            text=f"{icon}{vanish_mark} Анкета #{f['id']} — {f['name']}",
-            callback_data=f"view_form:{f['id']}",
+    markup, page, total_pages = build_forms_page_kb(forms, mode, page=1)
+    await callback.message.edit_text(
+        f"{title} (всего: <b>{len(forms)}</b>)\n"
+        f"Страница <b>{page}</b> из <b>{total_pages}</b> — выберите анкету:",
+        reply_markup=markup,
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("forms_page:"))
+async def cb_forms_page(callback: CallbackQuery):
+    _, mode, page_str = callback.data.split(":")
+    page = int(page_str)
+    user = await db.get_user(callback.from_user.id)
+    res = await _fetch_visible_forms(mode, user)
+    if res is None:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+
+    forms, title = res
+    if not forms:
+        await callback.message.edit_text(
+            f"{title}:\n\n<i>Список пуст.</i>",
+            reply_markup=back_to_menu_kb(),
+            parse_mode="HTML",
         )
-    kb.button(text="🔙 В главное меню", callback_data="main_menu")
-    kb.adjust(1)
+        await callback.answer()
+        return
+
+    markup, cur_p, total_pages = build_forms_page_kb(forms, mode, page=page)
+    await callback.message.edit_text(
+        f"{title} (всего: <b>{len(forms)}</b>)\n"
+        f"Страница <b>{cur_p}</b> из <b>{total_pages}</b> — выберите анкету:",
+        reply_markup=markup,
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+@router.callback_query(F.data.startswith("forms_pick:"))
+async def cb_forms_pick_page(callback: CallbackQuery):
+    _, mode, cur_page_str = callback.data.split(":")
+    cur_page = int(cur_page_str)
+    user = await db.get_user(callback.from_user.id)
+    res = await _fetch_visible_forms(mode, user)
+    if res is None:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+
+    forms, title = res
+    total_pages = max(1, math.ceil(len(forms) / PAGE_SIZE))
+
+    kb = InlineKeyboardBuilder()
+    for p in range(1, total_pages + 1):
+        label = f"· {p} ·" if p == cur_page else str(p)
+        kb.button(text=label, callback_data=f"forms_page:{mode}:{p}")
+    kb.adjust(5)
+
+    back = InlineKeyboardBuilder()
+    back.button(text="🔙 Назад к списку", callback_data=f"forms_page:{mode}:{cur_page}")
+    kb.attach(back)
 
     await callback.message.edit_text(
-        f"{title}\nНажмите на анкету, чтобы открыть её:",
+        f"{title}\n🔢 <b>Выберите номер страницы (1 – {total_pages}):</b>",
         reply_markup=kb.as_markup(),
         parse_mode="HTML",
     )
@@ -298,4 +391,3 @@ async def msg_report_send(message: Message, state: FSMContext, bot: Bot):
         "✅ Ваше сообщение с описанием ошибки передано Владельцу и Редактору!",
         reply_markup=back_to_menu_kb(),
     )
-
