@@ -122,21 +122,135 @@ async def start_create_form(callback: CallbackQuery, state: FSMContext):
         return
 
     await state.clear()
-    await state.set_state(CreateFormSG.media)
+    await state.set_state(CreateFormSG.choose_mode)
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📝 Пошаговое заполнение", callback_data="mode_step")
+    kb.button(text="📄 Цельным сообщением (сразу всё)", callback_data="mode_bulk")
+    kb.button(text="❌ Отмена", callback_data="main_menu")
+    kb.adjust(1)
+
     msg_text = (
-        "📝 <b>Создание новой анкеты (Шаг 1 из 5)</b>\n\n"
-        "Отправьте <b>фотографию</b> или <b>видео</b> для анкеты:"
+        "➕ <b>Создание новой анкеты</b>\n\n"
+        "Выберите удобный способ заполнения:"
     )
     if callback.message.photo or callback.message.video:
         await callback.message.delete()
         await callback.message.answer(
-            msg_text, reply_markup=cancel_kb(), parse_mode="HTML"
+            msg_text, reply_markup=kb.as_markup(), parse_mode="HTML"
         )
     else:
         await callback.message.edit_text(
-            msg_text, reply_markup=cancel_kb(), parse_mode="HTML"
+            msg_text, reply_markup=kb.as_markup(), parse_mode="HTML"
         )
     await callback.answer()
+
+# --- РЕЖИМ ЦЕЛЬНОГО ЗАПОЛНЕНИЯ ---
+@router.callback_query(CreateFormSG.choose_mode, F.data == "mode_bulk")
+async def cb_mode_bulk(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(CreateFormSG.bulk_input)
+    await callback.message.edit_text(
+        "📄 <b>Цельное заполнение анкеты</b>\n\n"
+        "Отправьте <b>ОДНИМ сообщением</b> фото или видео, а в подписи к нему укажите данные по шаблону:\n\n"
+        "<code>Имя: Иван\n"
+        "Дата рождения: 14.05.2005\n"
+        "ИД: 123456789\n"
+        "Теги: #актив, #москва</code>",
+        reply_markup=cancel_kb(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+@router.message(CreateFormSG.bulk_input)
+async def msg_process_bulk(message: Message, state: FSMContext):
+    if message.photo:
+        media_type, file_id = "photo", message.photo[-1].file_id
+    elif message.video:
+        media_type, file_id = "video", message.video.file_id
+    else:
+        await message.answer(
+            "⚠️ Прикрепите к сообщению <b>фото</b> или <b>видео</b> с заполненным текстом в подписи!",
+            reply_markup=cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+
+    caption = message.caption or ""
+    name_m = re.search(r"имя\s*:\s*(.+)", caption, re.IGNORECASE)
+    birth_m = re.search(r"(?:дата рождения|др|возраст)\s*:\s*(.+)", caption, re.IGNORECASE)
+    id_m = re.search(r"(?:ид|id|ид тг аккаунта)\s*:\s*(\d+)", caption, re.IGNORECASE)
+    tags_m = re.search(r"теги\s*:\s*(.+)", caption, re.IGNORECASE)
+
+    if not (name_m and birth_m and id_m and tags_m):
+        await message.answer(
+            "⚠️ Не удалось распознать все поля! Убедитесь, что в подписи есть все 4 строчки:\n\n"
+            "<code>Имя: ...\nДата рождения: 14.05.2005\nИД: 123456789\nТеги: #тег</code>",
+            reply_markup=cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+
+    formatted_birth = parse_birth_and_calc_age(birth_m.group(1))
+    if not formatted_birth:
+        await message.answer(
+            "⚠️ Неверный формат даты рождения! Укажите дату в виде <code>ДД.ММ.ГГГГ</code>:",
+            reply_markup=cancel_kb(),
+            parse_mode="HTML",
+        )
+        return
+
+    tg_id = id_m.group(1).strip()
+    existing = await db.get_form_by_tg_id(tg_id)
+    if existing:
+        user = await db.get_user(message.from_user.id)
+        is_vanish = "#vanish" in existing.get("tags", "").lower()
+        if is_vanish and user.get("role") not in ("dev", "owner"):
+            await message.answer(
+                "❌ <b>Ошибка! Этот Telegram ID недоступен для добавления.</b>",
+                reply_markup=cancel_kb(),
+                parse_mode="HTML",
+            )
+        else:
+            await message.answer(
+                f"❌ <b>Ошибка!</b> Пользователь с ID <code>{tg_id}</code> уже записан в <b>Анкету #{existing['id']}</b> ({existing['name']}).",
+                reply_markup=cancel_kb(),
+                parse_mode="HTML",
+            )
+        return
+
+    await state.update_data(
+        media_type=media_type,
+        media_file_id=file_id,
+        name=name_m.group(1).strip(),
+        age_birth=formatted_birth,
+        target_tg_id=tg_id,
+        tags=tags_m.group(1).strip(),
+    )
+    data = await state.get_data()
+    await state.set_state(CreateFormSG.confirm)
+
+    preview = "🔍 <b>Проверьте анкету перед отправкой:</b>\n\n" + format_form_caption(data)
+    if media_type == "photo":
+        await message.answer_photo(
+            photo=file_id, caption=preview, reply_markup=confirm_create_kb(), parse_mode="HTML"
+        )
+    else:
+        await message.answer_video(
+            video=file_id, caption=preview, reply_markup=confirm_create_kb(), parse_mode="HTML"
+        )
+
+# --- РЕЖИМ ПОШАГОВОГО ЗАПОЛНЕНИЯ ---
+@router.callback_query(CreateFormSG.choose_mode, F.data == "mode_step")
+async def cb_mode_step(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(CreateFormSG.media)
+    await callback.message.edit_text(
+        "📝 <b>Создание новой анкеты (Шаг 1 из 5)</b>\n\n"
+        "Отправьте <b>фотографию</b> или <b>видео</b> для анкеты:",
+        reply_markup=cancel_kb(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
 @router.message(CreateFormSG.media)
 async def step_media(message: Message, state: FSMContext):
     if message.photo:
