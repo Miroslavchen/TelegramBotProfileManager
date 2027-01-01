@@ -3,6 +3,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database import db
+from utils import punishments as pun
 from states import SearchFormSG, ReportFormSG
 from keyboards import (
     form_actions_kb,
@@ -15,7 +16,6 @@ from handlers.forms_create import format_form_caption
 router = Router()
 
 def can_see_form(form: dict, user: dict) -> bool:
-    """Проверяет, имеет ли пользователь право вообще видеть эту анкету (учёт #vanish)."""
     role = user.get("role")
     if role in ("dev", "owner"):
         return True
@@ -27,7 +27,7 @@ def can_see_form(form: dict, user: dict) -> bool:
 
 async def send_form_card(message_or_cb, form: dict, user: dict):
     p_tags = await db.get_protected_tags()
-    p_count = await db.count_punishments(form["target_tg_id"])
+    p_count = await pun.count_punishments(form["target_tg_id"])
     caption = format_form_caption(form, form["id"])
     if "#vanish" in form.get("tags", "").lower():
         caption += "\n\n👻 <i>Скрытая анкета (#vanish) — видна только Владельцу и Разработчику</i>"
@@ -67,15 +67,23 @@ async def cb_view_punishments(callback: CallbackQuery):
     form_id = int(callback.data.split(":")[1])
     form = await db.get_form(form_id)
     user = await db.get_user(callback.from_user.id)
+
+    if not user or user.get("role") not in ("dev", "owner"):
+        await callback.answer(
+            "🚫 Просмотр наказаний доступен только Владельцу и Разработчику.",
+            show_alert=True,
+        )
+        return
+
     if not form or not can_see_form(form, user):
         await callback.answer("Анкета не найдена.", show_alert=True)
         return
 
-    items = await db.get_punishments(form["target_tg_id"], limit=25)
+    items = await pun.get_punishments(form["target_tg_id"], limit=25)
     if not items:
         text = (
             f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n\n"
-            "✅ <i>Нарушений в группе пока не зафиксировано.</i>"
+            "✅ <i>Нарушений в группах пока не зафиксировано.</i>"
         )
     else:
         lines = [
@@ -83,13 +91,15 @@ async def cb_view_punishments(callback: CallbackQuery):
         ]
         for p in items:
             dt = p["created_at"].strftime("%d.%m.%Y %H:%M")
+            chat_name = p.get("chat_title") or "Неизвестный чат"
             lines.append(
-                f"• <code>[{dt}]</code> <b>{p['punish_type']}</b>: {p['details']}"
+                f"• <code>[{dt}]</code> 📍 <b>{chat_name}</b> | <b>{p['punish_type']}</b>\n"
+                f"   └ <i>{p['details']}</i>"
             )
         text = "\n".join(lines)
 
     kb = InlineKeyboardBuilder()
-    if items and user and user["role"] in ("dev", "owner"):
+    if items:
         kb.button(
             text="🧹 Очистить историю наказаний",
             callback_data=f"clear_punish:{form_id}",
@@ -112,16 +122,15 @@ async def cb_clear_punishments(callback: CallbackQuery):
         return
     form = await db.get_form(form_id)
     if form:
-        await db.clear_punishments(form["target_tg_id"])
+        await pun.clear_punishments(form["target_tg_id"])
         await db.add_log(
             callback.from_user.id,
             "CLEAR_PUNISH",
             f"Очистил историю наказаний в анкете #{form_id}",
             form_id=form_id,
         )
-    await callback.answer("История наказаний очищена!")
-    callback.data = f"view_punish:{form_id}"
-    await cb_view_punishments(callback)
+        await callback.answer("История наказаний очищена!")
+        await send_form_card(callback, form, user)
 @router.callback_query(F.data.startswith("list_forms:"))
 async def cb_list_forms(callback: CallbackQuery):
     mode = callback.data.split(":")[1]
@@ -145,7 +154,6 @@ async def cb_list_forms(callback: CallbackQuery):
         raw_forms = await db.get_forms(status="approved")
         title = "📚 <b>Одобренные анкеты в базе:</b>"
 
-    # Фильтруем анкеты с #vanish для всех, кроме dev и owner
     forms = [f for f in raw_forms if can_see_form(f, user)]
 
     if not forms:
@@ -290,52 +298,4 @@ async def msg_report_send(message: Message, state: FSMContext, bot: Bot):
         "✅ Ваше сообщение с описанием ошибки передано Владельцу и Редактору!",
         reply_markup=back_to_menu_kb(),
     )
-
-@router.callback_query(F.data.startswith("view_punish:"))
-async def cb_view_punishments(callback: CallbackQuery):
-    form_id = int(callback.data.split(":")[1])
-    form = await db.get_form(form_id)
-    user = await db.get_user(callback.from_user.id)
-
-    if not user or user.get("role") not in ("dev", "owner"):
-        await callback.answer("🚫 Просмотр наказаний доступен только Владельцу и Разработчику.", show_alert=True)
-        return
-
-    if not form or not can_see_form(form, user):
-        await callback.answer("Анкета не найдена.", show_alert=True)
-        return
-
-    items = await pun.get_punishments(form["target_tg_id"], limit=25)
-    if not items:
-        text = (
-            f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n\n"
-            "✅ <i>Нарушений в группах пока не зафиксировано.</i>"
-        )
-    else:
-        lines = [
-            f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n"
-        ]
-        for p in items:
-            dt = p["created_at"].strftime("%d.%m.%Y %H:%M")
-            chat_name = p.get("chat_title") or "Неизвестный чат"
-            lines.append(
-                f"• <code>[{dt}]</code> 📍 <b>{chat_name}</b> | <b>{p['punish_type']}</b>\n"
-                f"   └ <i>{p['details']}</i>"
-            )
-        text = "\n".join(lines)
-
-    kb = InlineKeyboardBuilder()
-    if items:
-        kb.button(
-            text="🧹 Очистить историю наказаний",
-            callback_data=f"clear_punish:{form_id}",
-        )
-    kb.button(text="🔙 Назад к анкете", callback_data=f"view_form:{form_id}")
-    kb.adjust(1)
-
-    await callback.message.delete()
-    await callback.message.answer(
-        text[:4000], reply_markup=kb.as_markup(), parse_mode="HTML"
-    )
-    await callback.answer()
 
