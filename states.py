@@ -1,6 +1,8 @@
 from aiogram.fsm.state import State, StatesGroup
 
 class CreateFormSG(StatesGroup):
+    choose_mode = State()
+    bulk_input = State()
     media = State()
     name = State()
     age_birth = State()
@@ -25,4 +27,3 @@ class AdminManageSG(StatesGroup):
     add_staff_id = State()
     edit_template = State()
     add_protected_tag = State()
-
