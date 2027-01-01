@@ -290,3 +290,52 @@ async def msg_report_send(message: Message, state: FSMContext, bot: Bot):
         "✅ Ваше сообщение с описанием ошибки передано Владельцу и Редактору!",
         reply_markup=back_to_menu_kb(),
     )
+
+@router.callback_query(F.data.startswith("view_punish:"))
+async def cb_view_punishments(callback: CallbackQuery):
+    form_id = int(callback.data.split(":")[1])
+    form = await db.get_form(form_id)
+    user = await db.get_user(callback.from_user.id)
+
+    if not user or user.get("role") not in ("dev", "owner"):
+        await callback.answer("🚫 Просмотр наказаний доступен только Владельцу и Разработчику.", show_alert=True)
+        return
+
+    if not form or not can_see_form(form, user):
+        await callback.answer("Анкета не найдена.", show_alert=True)
+        return
+
+    items = await pun.get_punishments(form["target_tg_id"], limit=25)
+    if not items:
+        text = (
+            f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n\n"
+            "✅ <i>Нарушений в группах пока не зафиксировано.</i>"
+        )
+    else:
+        lines = [
+            f"⚖️ <b>История наказаний — Анкета #{form_id} ({form['name']})</b>\n"
+        ]
+        for p in items:
+            dt = p["created_at"].strftime("%d.%m.%Y %H:%M")
+            chat_name = p.get("chat_title") or "Неизвестный чат"
+            lines.append(
+                f"• <code>[{dt}]</code> 📍 <b>{chat_name}</b> | <b>{p['punish_type']}</b>\n"
+                f"   └ <i>{p['details']}</i>"
+            )
+        text = "\n".join(lines)
+
+    kb = InlineKeyboardBuilder()
+    if items:
+        kb.button(
+            text="🧹 Очистить историю наказаний",
+            callback_data=f"clear_punish:{form_id}",
+        )
+    kb.button(text="🔙 Назад к анкете", callback_data=f"view_form:{form_id}")
+    kb.adjust(1)
+
+    await callback.message.delete()
+    await callback.message.answer(
+        text[:4000], reply_markup=kb.as_markup(), parse_mode="HTML"
+    )
+    await callback.answer()
+
