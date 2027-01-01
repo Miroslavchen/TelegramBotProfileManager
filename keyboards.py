@@ -7,12 +7,17 @@ def is_form_protected(form: dict, protected_tags: list[str]) -> bool:
     form_tags = form.get("tags", "").lower()
     return any(pt in form_tags for pt in protected_tags)
 
-def main_menu_kb(user: dict, pending_count: int = 0) -> InlineKeyboardMarkup:
+def main_menu_kb(
+    user: dict, pending_count: int = 0, has_own_form: bool = False
+) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     role = user.get("role", "guest")
 
     if role == "guest":
+        if has_own_form:
+            kb.button(text="🪪 Моя анкета", callback_data="guest_my_form")
         kb.button(text="🆔 Узнать мой ID", callback_data="my_id")
+        kb.adjust(1)
         return kb.as_markup()
 
     can_create = role in ("dev", "owner", "admin") or (
@@ -130,7 +135,6 @@ def edit_fields_kb(form_id: int) -> InlineKeyboardMarkup:
     kb.button(text="🔙 Назад к анкете", callback_data=f"view_form:{form_id}")
     kb.adjust(2, 2, 2, 1, 1)
     return kb.as_markup()
-
 
 def back_to_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
