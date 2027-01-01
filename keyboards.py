@@ -74,10 +74,11 @@ def form_actions_kb(
         form, protected_tags or []
     )
 
-    kb.button(
-        text=f"⚖️ История наказаний ({punish_count})",
-        callback_data=f"view_punish:{fid}",
-    )
+    if role in ("dev", "owner"):
+        kb.button(
+            text=f"⚖️ История наказаний ({punish_count})",
+            callback_data=f"view_punish:{fid}",
+        )
 
     if status == "pending" and role in ("dev", "owner", "editor"):
         kb.button(text="✅ Одобрить", callback_data=f"mod_approve:{fid}")
